@@ -5,8 +5,8 @@
   --text-normal: #24292f;
   --text-muted: #57606a;
   --text-accent: #0969da;
-  --text-highlight-bg: #f6e7bf;
-  --text-highlight-bg-active: #f6e7bf;
+  --text-highlight-bg: #ffff00;
+  --text-highlight-bg-active: #ffff00;
   --table-border-color: #dfe2e5;
   --table-header-background: #f8f8f8;
   --paperlive-nav-text: #646464;
@@ -20,8 +20,8 @@
   --text-normal: #e6edf3;
   --text-muted: #9da7b3;
   --text-accent: #80b7ff;
-  --text-highlight-bg: #6b5427;
-  --text-highlight-bg-active: #6b5427;
+  --text-highlight-bg: #ffff00;
+  --text-highlight-bg-active: #ffff00;
   --table-border-color: #4b5560;
   --table-header-background: #25282d;
   --paperlive-nav-text: #aeb6c0;
@@ -39,15 +39,11 @@
   --blockquote-color: #b6bec7;
 }
 
-/* Obsidian 实时预览和阅读视图分别使用 span 与 mark，固定 Typora 风格高亮色。 */
-.theme-light .markdown-source-view.mod-cm6 span.cm-highlight,
-.theme-light .markdown-rendered mark {
-  background-color: #f6e7bf !important;
-}
-
-.theme-dark .markdown-source-view.mod-cm6 span.cm-highlight,
-.theme-dark .markdown-rendered mark {
-  background-color: #6b5427 !important;
+/* 实时预览与阅读视图统一使用 Typora 的纯黄色高亮。 */
+.markdown-source-view.mod-cm6 span.cm-highlight,
+.markdown-rendered mark {
+  background-color: #ffff00 !important;
+  color: #000 !important;
 }
 
 .markdown-source-view.mod-cm6 {
