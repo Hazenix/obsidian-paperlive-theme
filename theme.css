@@ -7,6 +7,9 @@
   --text-accent: #0969da;
   --table-border-color: #dfe2e5;
   --table-header-background: #f8f8f8;
+  --paperlive-nav-text: #646464;
+  --paperlive-nav-active: #e8e8e8;
+  --paperlive-nav-guide: #d5d5d5;
 }
 
 .theme-dark {
@@ -17,6 +20,9 @@
   --text-accent: #80b7ff;
   --table-border-color: #4b5560;
   --table-header-background: #25282d;
+  --paperlive-nav-text: #aeb6c0;
+  --paperlive-nav-active: #353a40;
+  --paperlive-nav-guide: #4b5058;
 }
 
 .theme-light {
@@ -62,6 +68,26 @@ body {
 /* 并排笔记的拖拽边界保持可见，和旧主题一样用细线区分两篇文档。 */
 body:not(.is-mobile) .workspace-split.mod-vertical > * > .workspace-leaf-resize-handle {
   border-color: var(--divider-color);
+}
+
+/* 文件树沿用清晰的层级引导线、舒展的行距与低对比度选中背景。 */
+.workspace-leaf-content[data-type="file-explorer"] {
+  --nav-item-size: 14px;
+  --nav-item-color: var(--paperlive-nav-text);
+  --nav-item-color-hover: var(--text-normal);
+  --nav-item-color-active: var(--text-normal);
+  --nav-item-background-active: var(--paperlive-nav-active);
+  --nav-item-background-hover: color-mix(in srgb, var(--paperlive-nav-active) 65%, transparent);
+  --nav-collapse-icon-color: var(--paperlive-nav-text);
+  --nav-collapse-icon-color-collapsed: var(--paperlive-nav-text);
+  --nav-indentation-guide-color: var(--paperlive-nav-guide);
+  --nav-indentation-guide-width: 1px;
+}
+
+.workspace-leaf-content[data-type="file-explorer"] :is(.nav-folder-title, .nav-file-title) {
+  min-height: 27px;
+  margin-bottom: 1px;
+  border-radius: 7px;
 }
 
 .workspace-leaf-content[data-type="markdown"] :is(.markdown-preview-view, .markdown-source-view) {
