@@ -70,6 +70,26 @@ body:not(.is-mobile) .workspace-split.mod-vertical > * > .workspace-leaf-resize-
   border-color: var(--divider-color);
 }
 
+/* 顶部路径始终可见；文件名在展示和就地编辑时保持相同的强调层级。 */
+.workspace-split.mod-root .view-header-title-container {
+  font-size: 14px;
+  opacity: 1;
+}
+
+.workspace-split.mod-root .view-header-title-parent {
+  color: var(--text-faint);
+  font-weight: 400;
+}
+
+.workspace-split.mod-root .view-header-title {
+  color: var(--text-normal);
+  font-weight: 700;
+}
+
+.workspace-split.mod-root input.view-header-title {
+  background: transparent;
+}
+
 /* 文件树沿用清晰的层级引导线、舒展的行距与低对比度选中背景。 */
 .workspace-leaf-content[data-type="file-explorer"] {
   --nav-item-size: 14px;
