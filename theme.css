@@ -108,9 +108,9 @@ body:not(.is-mobile) .workspace-split.mod-vertical > * > .workspace-leaf-resize-
   --nav-item-color-hover: var(--text-normal);
   --nav-item-color-active: var(--text-normal);
   --nav-item-background-active: var(--paperlive-nav-active);
-  --nav-item-background-hover: color-mix(in srgb, var(--paperlive-nav-active) 65%, transparent);
-  --nav-collapse-icon-color: var(--paperlive-nav-text);
-  --nav-collapse-icon-color-collapsed: var(--paperlive-nav-text);
+  --nav-item-background-hover: var(--paperlive-nav-active);
+  --nav-collapse-icon-color: #aaa;
+  --nav-collapse-icon-color-collapsed: #aaa;
   --nav-indentation-guide-color: var(--paperlive-nav-guide);
   --nav-indentation-guide-width: 1px;
 }
@@ -119,6 +119,11 @@ body:not(.is-mobile) .workspace-split.mod-vertical > * > .workspace-leaf-resize-
   min-height: 27px;
   margin-bottom: 1px;
   border-radius: 7px;
+}
+
+/* 旧主题的选中条在悬停时也清晰可见；文件和文件夹使用同一效果。 */
+.workspace-leaf-content[data-type="file-explorer"] :is(.nav-folder-title, .nav-file-title):is(:hover, .is-active, .is-selected) {
+  background-color: var(--paperlive-nav-active);
 }
 
 .workspace-leaf-content[data-type="markdown"] :is(.markdown-preview-view, .markdown-source-view) {
