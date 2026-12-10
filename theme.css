@@ -39,6 +39,17 @@
   --blockquote-color: #b6bec7;
 }
 
+/* Obsidian 实时预览和阅读视图分别使用 span 与 mark，固定 Typora 风格高亮色。 */
+.theme-light .markdown-source-view.mod-cm6 span.cm-highlight,
+.theme-light .markdown-rendered mark {
+  background-color: #f6e7bf !important;
+}
+
+.theme-dark .markdown-source-view.mod-cm6 span.cm-highlight,
+.theme-dark .markdown-rendered mark {
+  background-color: #6b5427 !important;
+}
+
 .markdown-source-view.mod-cm6 {
   --blockquote-border-color: #dfe2e5;
   --blockquote-border-thickness: 4px;
