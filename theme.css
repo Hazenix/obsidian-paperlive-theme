@@ -5,6 +5,8 @@
   --text-normal: #24292f;
   --text-muted: #57606a;
   --text-accent: #0969da;
+  --text-highlight-bg: #f6e7bf;
+  --text-highlight-bg-active: #f6e7bf;
   --table-border-color: #dfe2e5;
   --table-header-background: #f8f8f8;
   --paperlive-nav-text: #646464;
@@ -18,6 +20,8 @@
   --text-normal: #e6edf3;
   --text-muted: #9da7b3;
   --text-accent: #80b7ff;
+  --text-highlight-bg: #6b5427;
+  --text-highlight-bg-active: #6b5427;
   --table-border-color: #4b5560;
   --table-header-background: #25282d;
   --paperlive-nav-text: #aeb6c0;
