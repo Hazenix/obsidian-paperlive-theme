@@ -1,14 +1,25 @@
 # Paperlive
 
-Paperlive is an original Obsidian theme for writing Chinese Markdown with a calm, Typora-inspired page layout. It styles Reading View and Live Preview consistently while keeping Obsidian features such as internal links and callouts.
+Paperlive is a Typora-inspired Obsidian theme for a clean, focused Markdown writing experience. It styles Live Preview and Reading View consistently while keeping Obsidian features such as internal links and callouts.
 
-Paperlive 是面向中文 Markdown 写作的 Obsidian 主题：页面排版参考 Typora 的简洁风格，同时保留 Obsidian 的双链和 `> [!tip]` 等原生功能。
+Paperlive 是一款参考 Typora 排版的 Obsidian 主题，提供简洁、专注的 Markdown 写作体验，同时保留双链和 `> [!tip]` 等 Obsidian 原生功能。
 
-![Paperlive 在 Obsidian 实时预览中的浅色模式](screenshot.png)
+![Paperlive light mode in Obsidian Live Preview](screenshot.png)
 
 ## Features / 特点
 
-- 系统字体优先，兼顾中文和英文，不加载远程字体或图片。
+- Uses system fonts without loading remote fonts or images.
+- Gives headings, lists, tables, and blockquotes a consistent appearance in Live Preview and Reading View.
+- Adds subtle separators between side-by-side notes while keeping pane resizing available.
+- Shows clear hierarchy guides, comfortable spacing, and a soft selection background in the file tree.
+- Keeps the file path visible and makes the current filename easier to read and edit.
+- Uses pure yellow `#ffff00` for `==highlight==`.
+- Supports light and dark modes and preserves native callouts such as `> [!tip]`.
+- Hides the `>` marker on inactive blockquote lines in Live Preview; click the line to edit it.
+
+中文简介：
+
+- 使用系统字体，不加载远程字体或图片。
 - 对齐标题、列表、表格和引用块在阅读视图与实时预览中的外观。
 - 并排笔记之间保留一条细分隔线，拖拽调整宽度的区域仍可用。
 - 文件树使用清晰的层级引导线、舒展的行距和柔和的选中背景。
@@ -19,13 +30,17 @@ Paperlive 是面向中文 Markdown 写作的 Obsidian 主题：页面排版参�
 
 ## Installation / 安装
 
-正式收录后，可在 Obsidian 的 **设置 → 外观 → 主题 → 管理** 中搜索 **Paperlive**。
+In Obsidian, open **Settings → Appearance → Themes → Manage** and search for **Paperlive**.
+
+在 Obsidian 的 **设置 → 外观 → 主题 → 管理** 中搜索 **Paperlive**。
 
 手动安装：从 [Releases](https://github.com/Hazenix/obsidian-paperlive-theme/releases) 下载同一版本的 `manifest.json` 和 `theme.css`，放入知识库的 `.obsidian/themes/Paperlive/`，然后在 Obsidian 中启用主题。关闭同类排版 CSS 代码片段，避免样式相互覆盖。
 
-For manual installation, place `manifest.json` and `theme.css` in `<vault>/.obsidian/themes/Paperlive/`, then select **Paperlive** under **Settings → Appearance → Themes**.
+For manual installation, download `manifest.json` and `theme.css` from the same [release](https://github.com/Hazenix/obsidian-paperlive-theme/releases), place them in `<vault>/.obsidian/themes/Paperlive/`, then select **Paperlive** under **Settings → Appearance → Themes**. Disable overlapping CSS snippets if their styles conflict.
 
 ## Editing behavior / 编辑行为
+
+Enable **Settings → Editor → Default editing mode → Live Preview**. Paperlive changes appearance only; it does not rewrite notes or Markdown parsing. Obsidian may still show some Markdown markers on the active line. Typora and Obsidian can parse constructs such as tables inside lists differently; use a top-level Markdown table when you need it to render as a table in both apps.
 
 启用 Obsidian **设置 → 编辑器 → 默认编辑模式 → 实时预览**。Paperlive 只改变视觉样式，不改写笔记内容或 Markdown 解析规则。Obsidian 在光标所在行可能仍会显示部分 Markdown 标记；Typora 与 Obsidian 对列表内表格等语法的解析也可能不同。需要两个应用都显示为表格时，请使用顶层 Markdown 表格。
 
@@ -33,6 +48,6 @@ Use `> [!tip]` for native Obsidian callouts. Typora may render these as ordinary
 
 ## Privacy and license / 隐私与许可
 
-主题只有 CSS，没有 JavaScript、远程资源、网络请求或遥测。源码采用 [MIT License](LICENSE)。Paperlive 与 Typora、Obsidian 官方均无隶属关系；未复制第三方主题源码。
+The theme contains CSS only. It makes no network requests and includes no telemetry. It is licensed under the [MIT License](LICENSE). Paperlive is not affiliated with Typora or Obsidian, and it does not copy third-party theme source code.
 
-The theme contains CSS only. It makes no network requests and includes no telemetry. Licensed under MIT.
+主题只有 CSS，没有 JavaScript、远程资源、网络请求或遥测。源码采用 [MIT License](LICENSE)。Paperlive 与 Typora、Obsidian 官方均无隶属关系；未复制第三方主题源码。
