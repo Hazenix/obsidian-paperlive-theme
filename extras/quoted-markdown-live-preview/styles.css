@@ -1,0 +1,41 @@
+/* The editor leaves list markers inside blockquotes as plain text. Display a bullet in Live Preview only. */
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote .typora-quote-list-marker {
+  position: relative;
+  color: transparent !important;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote .typora-quote-list-marker::after {
+  content: "•";
+  position: absolute;
+  inset-inline-start: 0;
+  color: var(--blockquote-color, var(--text-muted));
+  pointer-events: none;
+}
+
+/* Live Preview does not parse headings or tables inside blockquotes; keep the source editable. */
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading {
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-1 { font-size: var(--h1-size); }
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-2 { font-size: var(--h2-size); }
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-3 { font-size: var(--h3-size); }
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-4 { font-size: var(--h4-size); }
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-5 { font-size: var(--h5-size); }
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-6 { font-size: var(--h6-size); }
+
+.markdown-source-view.mod-cm6.is-live-preview .typora-quote-table {
+  display: block;
+  border-inline-start: var(--blockquote-border-thickness, 4px) solid var(--blockquote-border-color);
+  padding-inline-start: 15px;
+  margin-block: 0.75em;
+  color: var(--blockquote-color);
+  cursor: text;
+  font-size: var(--font-text-size);
+  line-height: 1.5;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .typora-quote-table table {
+  margin: 0;
+}

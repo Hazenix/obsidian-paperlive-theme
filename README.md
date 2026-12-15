@@ -40,11 +40,21 @@ For manual installation, download `manifest.json` and `theme.css` from the same 
 
 ## Editing behavior / 编辑行为
 
-Enable **Settings → Editor → Default editing mode → Live Preview**. Paperlive changes appearance only; it does not rewrite notes or Markdown parsing. Obsidian may still show some Markdown markers on the active line. Typora and Obsidian can parse constructs such as tables inside lists differently; use a top-level Markdown table when you need it to render as a table in both apps.
+Enable **Settings → Editor → Default editing mode → Live Preview**. Paperlive changes appearance only; it does not rewrite notes or Markdown parsing. Obsidian may still show some Markdown markers on the active line. Typora and Obsidian can parse constructs such as tables inside lists differently.
 
-启用 Obsidian **设置 → 编辑器 → 默认编辑模式 → 实时预览**。Paperlive 只改变视觉样式，不改写笔记内容或 Markdown 解析规则。Obsidian 在光标所在行可能仍会显示部分 Markdown 标记；Typora 与 Obsidian 对列表内表格等语法的解析也可能不同。需要两个应用都显示为表格时，请使用顶层 Markdown 表格。
+启用 Obsidian **设置 → 编辑器 → 默认编辑模式 → 实时预览**。Paperlive 只改变视觉样式，不改写笔记内容或 Markdown 解析规则。Obsidian 在光标所在行可能仍会显示部分 Markdown 标记；Typora 与 Obsidian 对列表内表格等语法的解析也可能不同。
 
 Use `> [!tip]` for native Obsidian callouts. Typora may render these as ordinary blockquotes because callouts are Obsidian syntax.
+
+## Optional Live Preview helper / 可选实时预览插件
+
+Obsidian's Live Preview may show Markdown source for headings and tables inside blockquotes, including blockquotes nested in lists. The [optional companion plugin](extras/quoted-markdown-live-preview/) renders those elements without changing note files. It also displays list markers inside blockquotes. Clicking a rendered table reveals its Markdown source for editing.
+
+Obsidian 实时阅览可能把引用内的标题和表格显示为 `####`、`|` 源码，列表中的引用也会受影响。[可选配套插件](extras/quoted-markdown-live-preview/)可以渲染这些内容，同时保留笔记原文；点击表格会显示 Markdown 源码供编辑。主题市场只安装主题，不会自动安装此插件。
+
+To install it manually, copy `main.js`, `manifest.json`, and `styles.css` from that folder to `<vault>/.obsidian/plugins/typora-quote-lists/`, then enable **Quoted Markdown Live Preview** in **Settings → Community plugins**. This helper is separate from the community theme and is not installed by the theme store.
+
+手动安装时，将该目录的三个文件复制到 `<知识库>/.obsidian/plugins/typora-quote-lists/`，再到 **设置 → 第三方插件** 启用 **Quoted Markdown Live Preview**。
 
 ## Privacy and license / 隐私与许可
 
