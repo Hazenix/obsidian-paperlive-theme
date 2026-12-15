@@ -8,8 +8,8 @@ Paperlive 是一款参考 Typora 排版的 Obsidian 主题，提供简洁、专�
 
 ## Features / 特点
 
-- Uses system fonts without loading remote fonts or images.
-- Gives headings, lists, tables, and blockquotes a consistent appearance in Live Preview and Reading View.
+- Uses bundled Open Sans for Latin letters and numbers, with local system fonts for Chinese.
+- Aligns heading sizes, paragraph spacing and blockquotes across views. Tables fill the text column with alternating row colors.
 - Adds subtle separators between side-by-side notes while keeping pane resizing available.
 - Shows clear hierarchy guides, comfortable spacing, and a soft selection background in the file tree.
 - Keeps the file path visible and makes the current filename easier to read and edit.
@@ -19,8 +19,8 @@ Paperlive 是一款参考 Typora 排版的 Obsidian 主题，提供简洁、专�
 
 中文简介：
 
-- 使用系统字体，不加载远程字体或图片。
-- 对齐标题、列表、表格和引用块在阅读视图与实时预览中的外观。
+- 英文和数字使用内嵌的 Open Sans，中文使用本机字体，无需联网。
+- 统一两种视图的标题、段落与引用排版。表格占满正文宽度，从第二行数据开始隔行着色。
 - 并排笔记之间保留一条细分隔线，拖拽调整宽度的区域仍可用。
 - 文件树使用清晰的层级引导线、舒展的行距和柔和的选中背景。
 - 顶部文件路径保持可见，当前文件名在展示与就地编辑时更醒目。
@@ -40,24 +40,34 @@ For manual installation, download `manifest.json` and `theme.css` from the same 
 
 ## Editing behavior / 编辑行为
 
-Enable **Settings → Editor → Default editing mode → Live Preview**. Paperlive changes appearance only; it does not rewrite notes or Markdown parsing. Obsidian may still show some Markdown markers on the active line. Typora and Obsidian can parse constructs such as tables inside lists differently.
+Select **Settings → Editor → Default editing mode → Live Preview**. The theme sets the typography and colors. The [companion plugin](extras/quoted-markdown-live-preview/) adds editing behavior. You can compare Live Preview and Reading View with [preview.md](preview.md).
 
-启用 Obsidian **设置 → 编辑器 → 默认编辑模式 → 实时预览**。Paperlive 只改变视觉样式，不改写笔记内容或 Markdown 解析规则。Obsidian 在光标所在行可能仍会显示部分 Markdown 标记；Typora 与 Obsidian 对列表内表格等语法的解析也可能不同。
+选择 **设置 → 编辑器 → 默认编辑模式 → 实时阅览**。主题负责字体、间距和颜色。[配套插件](extras/quoted-markdown-live-preview/)负责公式预览和引用内编辑。可以用 [preview.md](preview.md) 在实时阅览和阅读视图之间对照。
 
-Use `> [!tip]` for native Obsidian callouts. Typora may render these as ordinary blockquotes because callouts are Obsidian syntax.
+## Optional companion plugin / 可选配套插件
 
-## Optional Live Preview helper / 可选实时预览插件
+The theme store installs only the CSS theme. Copy `main.js`, `manifest.json` and `styles.css` from [the plugin folder](extras/quoted-markdown-live-preview/) to `<vault>/.obsidian/plugins/typora-quote-lists/`. Enable **Quoted Markdown Live Preview** in **Settings → Community plugins**.
 
-Obsidian's Live Preview may show Markdown source for headings and tables inside blockquotes, including blockquotes nested in lists. The [optional companion plugin](extras/quoted-markdown-live-preview/) renders those elements without changing note files. It also displays list markers inside blockquotes. Clicking a rendered table reveals its Markdown source for editing.
+主题商店只安装主题。将[插件目录](extras/quoted-markdown-live-preview/)的 `main.js`、`manifest.json` 和 `styles.css` 复制到 `<知识库>/.obsidian/plugins/typora-quote-lists/`，在 **设置 → 第三方插件** 中启用 **Quoted Markdown Live Preview**。
 
-Obsidian 实时阅览可能把引用内的标题和表格显示为 `####`、`|` 源码，列表中的引用也会受影响。[可选配套插件](extras/quoted-markdown-live-preview/)可以渲染这些内容，同时保留笔记原文；点击表格会显示 Markdown 源码供编辑。主题市场只安装主题，不会自动安装此插件。
+- Render `\(x\)` and `\[f(x)=wx+b\]` using Obsidian's MathJax. Click a formula to edit it. Moving the caret out restores the preview.
+- Edit a cell in a quoted pipe table with a click. Use Tab to move, Enter to confirm, Escape to cancel and Option/Alt-click to edit the table source.
+- 插件用 Obsidian 自带的 MathJax 排版 `\(x\)` 和 `\[f(x)=wx+b\]`。点公式编辑，移开光标恢复预览。普通括号、代码、双链及原生提示块保留原有用途。
+- 引用内的标题、列表、表格和多行公式可以直接预览。点单元格编辑，Tab 换格，Enter 确认，Esc 取消，按住 Option 或 Alt 点击可编辑表格源码。
+- 独占多行的公式按文档顺序居中编号。行内公式和写在同一行的 `\[ … \]` 不参与编号。手写的 `\tag` 会保留。
 
-To install it manually, copy `main.js`, `manifest.json`, and `styles.css` from that folder to `<vault>/.obsidian/plugins/typora-quote-lists/`, then enable **Quoted Markdown Live Preview** in **Settings → Community plugins**. This helper is separate from the community theme and is not installed by the theme store.
+To restore Link Favicons icons in notes, use the CSS snippet below. 如需恢复正文中的 Link Favicons 图标，可启用以下 CSS 片段。
 
-手动安装时，将该目录的三个文件复制到 `<知识库>/.obsidian/plugins/typora-quote-lists/`，再到 **设置 → 第三方插件** 启用 **Quoted Markdown Live Preview**。
+```css
+body { --paperlive-favicon-display: inline-block; }
+```
+
+Obsidian still controls the editor, keyboard shortcuts and Markdown parsing. Some active syntax markers and complex nested blocks can differ from Typora. Native callouts such as `> [!tip]` retain their Obsidian behavior.
+
+编辑器、快捷键和 Markdown 解析仍由 Obsidian 控制。当前编辑位置的语法标记和复杂嵌套块可能与 Typora 有差异。`> [!tip]` 等提示块保留 Obsidian 的原生交互。
 
 ## Privacy and license / 隐私与许可
 
-The theme contains CSS only. It makes no network requests and includes no telemetry. It is licensed under the [MIT License](LICENSE). Paperlive is not affiliated with Typora or Obsidian, and it does not copy third-party theme source code.
+The theme and helper contain no telemetry. The theme makes no network requests. Paperlive code is distributed under the [MIT License](LICENSE). The embedded Open Sans Latin variable fonts come from `@fontsource-variable/open-sans` 5.3.1 under the SIL Open Font License 1.1. The full font license is included in `theme.css`. Paperlive is independent of Typora and Obsidian.
 
-主题只有 CSS，没有 JavaScript、远程资源、网络请求或遥测。源码采用 [MIT License](LICENSE)。Paperlive 与 Typora、Obsidian 官方均无隶属关系；未复制第三方主题源码。
+主题和配套插件均无遥测。主题不发起网络请求。Paperlive 代码采用 [MIT License](LICENSE)。内嵌 Open Sans 拉丁字符子集来自 `@fontsource-variable/open-sans` 5.3.1，采用 SIL Open Font License 1.1，授权全文随 `theme.css` 分发。Paperlive 是独立项目。

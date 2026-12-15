@@ -1,41 +1,162 @@
 /* The editor leaves list markers inside blockquotes as plain text. Display a bullet in Live Preview only. */
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote .typora-quote-list-marker {
   position: relative;
+  display: inline-block;
+  width: 1.6em;
   color: transparent !important;
 }
 
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote .typora-quote-list-marker::after {
-  content: "•";
+  content: "";
   position: absolute;
-  inset-inline-start: 0;
-  color: var(--blockquote-color, var(--text-muted));
+  inset-inline-start: 0.7em;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 0.38em;
+  height: 0.38em;
+  border-radius: 50%;
+  background-color: var(--blockquote-color, var(--text-muted));
   pointer-events: none;
 }
 
 /* Live Preview does not parse headings or tables inside blockquotes; keep the source editable. */
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading {
-  font-weight: 600;
+  font-weight: 700;
   line-height: 1.35;
 }
 
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-1 { font-size: var(--h1-size); }
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-2 { font-size: var(--h2-size); }
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-1 {
+  font-size: var(--h1-size);
+  line-height: var(--h1-line-height);
+}
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-2 {
+  font-size: var(--h2-size);
+  line-height: var(--h2-line-height);
+}
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-3 { font-size: var(--h3-size); }
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-4 { font-size: var(--h4-size); }
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-5 { font-size: var(--h5-size); }
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-6 { font-size: var(--h6-size); }
 
-.markdown-source-view.mod-cm6.is-live-preview .typora-quote-table {
+.markdown-source-view.mod-cm6.is-live-preview :is(.typora-quote-table, .paperlive-quoted-formula) {
   display: block;
   border-inline-start: var(--blockquote-border-thickness, 4px) solid var(--blockquote-border-color);
-  padding-inline-start: 15px;
-  margin-block: 0.75em;
+  padding-inline: 15px;
+  margin-block: 0;
+  overflow-x: auto;
   color: var(--blockquote-color);
   cursor: text;
   font-size: var(--font-text-size);
-  line-height: 1.5;
+  line-height: var(--line-height-normal);
+}
+
+.paperlive-equation > .paperlive-math.is-display {
+  display: block;
+  width: max-content;
+  margin-inline: auto;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-equation,
+.markdown-rendered .paperlive-math.paperlive-equation,
+.markdown-rendered .math-block[data-paperlive-number] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  justify-items: center;
+  padding-block: 0.45em;
+  overflow-x: auto;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-equation[data-paperlive-number],
+.markdown-rendered :is(.paperlive-equation, .math-block)[data-paperlive-number] {
+  grid-template-columns: 2.5em minmax(0, 1fr) 2.5em;
+}
+
+[data-paperlive-number] > :is(.paperlive-math, .math-block, mjx-container) {
+  grid-column: 2;
+  max-width: 100%;
+}
+
+[data-paperlive-number]::after {
+  content: "(" attr(data-paperlive-number) ")";
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
+  font-family: "Times New Roman", serif;
+  font-size: 1.1em;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .typora-quote-heading + .HyperMD-quote:not(.paperlive-gap) {
+  padding-top: var(--heading-spacing);
 }
 
 .markdown-source-view.mod-cm6.is-live-preview .typora-quote-table table {
   margin: 0;
+}
+
+.typora-quote-table :is(td, th):has(> .paperlive-cell-input) {
+  outline: 1px solid var(--interactive-accent);
+  outline-offset: -1px;
+}
+
+.typora-quote-table input.paperlive-cell-input[type="text"] {
+  display: block;
+  width: 100%;
+  min-width: 2ch;
+  height: 1.5625em;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+}
+
+/* 空行仍可用方向键进入。列表之间只留半个段间距，表格外层已自带拖拽留白。 */
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-gap {
+  padding-block: 0;
+  line-height: 0.8;
+  --indentation-guide-width: 0;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-heading-gap { line-height: 1; }
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-list-gap { line-height: 0.45; }
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-table-gap { line-height: 0.25; }
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-extra-gap { line-height: 0.4; }
+
+.paperlive-formula-editor {
+  cursor: text;
+}
+
+.paperlive-math {
+  font-family: var(--font-text);
+  font-size: var(--paperlive-math-scale, 1em);
+  /* 字形可以稍大。继承正文的 1.6 倍行高会把含单个变量的每一行也撑高。 */
+  line-height: 1;
+  font-style: normal;
+  font-weight: normal;
+  white-space: normal;
+}
+
+.paperlive-math.is-display {
+  display: inline-block;
+  vertical-align: middle;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.paperlive-math.is-display mjx-container[display="true"],
+.markdown-source-view.mod-cm6 .paperlive-math.is-display .math-block > mjx-container {
+  margin: 0;
+  padding-block: 0;
+  text-align: start;
+}
+
+.paperlive-math.is-display .math-block {
+  display: block;
+  margin: 0;
+  padding: 0;
+  text-align: start;
 }
