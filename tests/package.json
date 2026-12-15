@@ -1,7 +1,8 @@
 {
   "private": true,
   "scripts": {
-    "test": "node --test preview.test.cjs"
+    "test": "node --test preview.test.cjs",
+    "compare": "node compare.cjs"
   },
   "devDependencies": {
     "@codemirror/commands": "6.11.2",

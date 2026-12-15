@@ -10,6 +10,7 @@ const { JSDOM } = require("jsdom");
 const markdown = require("markdown-it")();
 const { document } = new JSDOM("").window;
 const live = StateField.define({ create: () => true, update: value => value });
+const fileInfo = StateField.define({ create: () => ({ file: { path: "notes/sample.md" } }), update: value => value });
 const host = {
   MarkdownRenderer: { async renderMarkdown(markup, parent) { parent.innerHTML = markdown.render(markup); } },
   Plugin: class {
@@ -17,6 +18,7 @@ const host = {
     registerMarkdownPostProcessor(process) { this.process = process; }
   },
   editorLivePreviewField: live,
+  editorInfoField: fileInfo,
   loadMathJax: async () => {},
   finishRenderMath: async () => {},
   renderMath(tex, display) {
@@ -243,8 +245,135 @@ test("a mounted CodeMirror editor shows numbered math, editing and undo preserve
     view.dispatch({ selection: { anchor: doc.indexOf("t>0") } });
     assert.equal(view.dom.querySelectorAll("[data-paperlive-number]").length, 1);
     assert.equal(view.dom.querySelector("[data-paperlive-number]").dataset.paperliveNumber, "2");
+    const position = doc.indexOf("wx+b");
+    view.dispatch({ selection: { anchor: position } });
+    const output = () => view.dom.querySelector('[data-paperlive-number="2"] mjx-container')?.textContent;
+    assert.equal(output(), "f(x)=wx+b");
+    assert.ok(view.contentDOM.textContent.includes("\\["));
+    view.dispatch({ changes: { from: position, to: position + 1, insert: "3" } });
+    assert.equal(output(), "f(x)=3x+b");
+    view.dispatch({ selection: { anchor: 0 } });
+    assert.equal(view.dom.querySelectorAll('[data-paperlive-number="2"]').length, 1);
+    assert.equal(view.contentDOM.textContent.includes("\\["), false);
   } finally {
     view.destroy();
     Object.assign(global, prior);
+  }
+});
+
+test("quoted fences show literal code, never swallow another quote, and open on the clicked row", () => {
+  const text = [
+    "intro", "> ~~~~", ">   a < b && d > 3", "> > 0", "> ~~~", "> \\(x\\)", "> ~~~~", "",
+    "> > ~~~", "> >   second", "> > ~~~", "> \\(y\\)", "", "> ~~~", "> missing end", "",
+    "outside \\(z\\)", "",
+  ].join("\n");
+  let state = editor(text);
+  const blocks = widgets(state, "quoted-code");
+  assert.equal(blocks.length, 2);
+  const view = { dom: document.body, dispatch: change => { state = state.update(change).state; }, focus() {} };
+  const rendered = blocks[0].toDOM(view);
+  assert.equal(rendered.querySelector("code").textContent, "  a < b && d > 3\n> 0\n~~~\n\\(x\\)");
+  assert.equal(blocks[1].toDOM(view).querySelector("code").textContent, "  second");
+  assert.deepEqual(widgets(state).map(widget => widget.formula.tex), ["y", "z"]);
+  rendered.querySelectorAll(".paperlive-code-row")[1].dispatchEvent(
+    new document.defaultView.MouseEvent("mousedown", { button: 0, bubbles: true }));
+  assert.equal(state.selection.main.head, text.indexOf("> 0"));
+  assert.equal(widgets(state, "quoted-code").length, 1);
+  assert.equal(state.doc.toString(), text);
+  state = state.update({ selection: { anchor: text.length } }).state;
+  assert.equal(widgets(state, "quoted-code").length, 2);
+});
+
+test("editing a multi-line bracket formula keeps its live output visible without duplicating native previews", () => {
+  const doc = "a\n\n\\[\na+b\n\\]\n\n$$\nx+y\n$$\n";
+  let state = editor(doc);
+  const cursor = doc.indexOf("a+b");
+  state = state.update({ selection: { anchor: cursor + 1 } }).state;
+  assert.equal(widgets(state, "block-math").length, 1);
+  assert.deepEqual(widgets(state, "math-preview").map(widget => widget.formula.tex), ["a+b"]);
+  state = state.update({ changes: { from: cursor, to: cursor + 1, insert: "c" } }).state;
+  assert.deepEqual(widgets(state, "math-preview").map(widget => widget.formula.tex), ["c+b"]);
+  state = state.update({ selection: { anchor: doc.indexOf("x+y") } }).state;
+  assert.equal(widgets(state, "math-preview").length, 0);
+  state = state.update({ selection: { anchor: 0, head: doc.length } }).state;
+  assert.equal(widgets(state, "math-preview").length, 0);
+});
+
+test("only standalone images are centered, including sized embeds and filenames containing parentheses", async () => {
+  const html = document.createElement("div");
+  html.innerHTML = '<p>行内 <img> 文本</p><p><img width="120"></p><p><span class="image-embed"><img></span></p><p><img class="link-favicon"></p>';
+  await plugin.process(html, { getSectionInfo: () => null });
+  assert.deepEqual([...html.querySelectorAll("p")].map(p => !!p.querySelector(".paperlive-standalone-image")), [false, true, true, false]);
+  const lines = ["![a](a(1).png)", "> ![[image.png|120]]", "文字 ![b](b.png)", "![a](a.png) ![b](b.png)", "~~~", "![[code.png]]", "~~~"];
+  const state = editor(lines.join("\n"));
+  const centered = [];
+  state.facet(EditorView.decorations)[0].between(0, state.doc.length, (from, to, deco) => {
+    if (deco.spec.class === "paperlive-image-line") centered.push(state.doc.lineAt(from).number);
+  });
+  assert.deepEqual(centered, [1, 2]);
+});
+
+test("multi-line local images resolve against their note, reveal their source, and never fetch external content", () => {
+  const calls = [];
+  plugin.app = {
+    metadataCache: { getFirstLinkpathDest(name, from) {
+      calls.push([name, from]);
+      return name === "assets/plot (1).png" ? { path: "notes/assets/plot (1).png", extension: "png" } : null;
+    } },
+    vault: { getResourcePath: () => "app://local/plot.png" },
+  };
+  const data = [
+    "text", "", "![array [1, 2]", "  units|160](assets/plot%20(1).png)", "",
+    "![remote", "  image](https://example.com/plot.png)", "",
+    "![missing", "  file](missing.png)", "", "![one [0, 1]](single.png)",
+    "~~~", "![literal", "  code](assets/plot%20(1).png)", "~~~",
+  ].join("\n");
+  const state = EditorState.create({
+    doc: data, extensions: [live, fileInfo, plugin.extension],
+  });
+  const shown = widgets(state, "image");
+  assert.equal(shown.length, 1);
+  assert.deepEqual(calls, [["assets/plot (1).png", "notes/sample.md"], ["missing.png", "notes/sample.md"]]);
+  const view = {
+    state, dom: document.body, dispatch: change => { view.state = view.state.update(change).state; },
+    requestMeasure() {}, focus() {},
+  };
+  const root = shown[0].toDOM(view);
+  const img = root.querySelector("img");
+  assert.equal(img.alt, "array [1, 2] units");
+  assert.equal(img.width, 160);
+  assert.equal(img.getAttribute("src"), "app://local/plot.png");
+  img.dispatchEvent(new document.defaultView.MouseEvent("mousedown", { bubbles: true, button: 0 }));
+  assert.equal(view.state.doc.toString(), data);
+  assert.equal(widgets(view.state, "image").length, 0);
+  delete plugin.app;
+});
+
+test("a code sample or a link before identical math cannot steal the preview in reading view", async () => {
+  const text = ["\x60(x)\x60", "[(x)](url)", "(x)", "\\(x\\)", "和", "\\(x\\)"].join(" ");
+  const root = document.createElement("div");
+  root.innerHTML = markdown.render(text);
+  await plugin.process(root, { getSectionInfo: () => ({ text, lineStart: 0, lineEnd: 0 }) });
+  assert.equal(root.querySelector("code").textContent, "(x)");
+  assert.equal(root.querySelector("a").textContent, "(x)");
+  assert.equal(root.querySelectorAll("mjx-container").length, 2);
+  assert.equal(root.textContent.trim(), "(x) (x) (x) x 和 x");
+});
+
+test("leaving the editor restores typography without losing the caret or dirtying the document", () => {
+  const text = "# Title\n\n\\(x\\)\n\n\\[\na+b\n\\]\n\n> |a|b|\n> |---|---|\n> |1|2|";
+  const cases = [["marker", 0], ["math", text.indexOf("x")], ["block-math", text.indexOf("a+b")], ["table", text.indexOf("1|2")]];
+  let state = editor(text);
+  const [focus] = state.facet(EditorView.focusChangeEffect);
+  for (const [type, anchor] of cases) {
+    state = state.update({ selection: { anchor } }).state;
+    assert.equal(widgets(state, type).length, 0);
+    state = state.update({ effects: focus(state, false) }).state;
+    assert.equal(widgets(state, type).length, 1);
+    assert.equal(widgets(state, "math-preview").length, 0);
+    assert.equal(state.selection.main.head, anchor);
+    state = state.update({ effects: focus(state, true) }).state;
+    assert.equal(widgets(state, type).length, 0);
+    assert.equal(state.doc.toString(), text);
   }
 });

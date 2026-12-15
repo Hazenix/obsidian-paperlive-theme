@@ -35,6 +35,8 @@
   --paperlive-ink: #333;
   --paperlive-separator: #eee;
   --paperlive-code: #f3f4f4;
+  --paperlive-code-border: #e7eaed;
+  --paperlive-rule: #e7e7e7;
   --paperlive-link: #4183c4;
 }
 
@@ -44,6 +46,8 @@
   --paperlive-ink: #e6edf3;
   --paperlive-separator: #4b5560;
   --paperlive-code: #25282d;
+  --paperlive-code-border: #4b5560;
+  --paperlive-rule: #4b5560;
   --paperlive-link: #80b7ff;
 }
 
@@ -209,6 +213,15 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
   --h4-weight: 700;
   --h5-weight: 700;
   --h6-weight: 700;
+  --h1-letter-spacing: normal;
+  --h2-letter-spacing: normal;
+  --h3-letter-spacing: normal;
+  --h4-letter-spacing: normal;
+  --h5-letter-spacing: normal;
+  --h6-letter-spacing: normal;
+  --h6-color: var(--blockquote-color);
+  --hr-thickness: 2px;
+  --hr-color: var(--paperlive-rule);
   --heading-spacing: var(--font-text-size);
   --p-spacing: 0.8em;
   --paperlive-math-scale: 1.12em;
@@ -219,11 +232,16 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
   --table-text-size: 1em;
   --table-line-height: 1.5625;
   --table-header-weight: 700;
+  --table-header-color: var(--paperlive-ink);
   --table-row-alt-background: transparent;
   --table-row-alt-background-hover: transparent;
   --table-column-alt-background: transparent;
   --code-background: var(--paperlive-code);
+  --code-normal: var(--paperlive-ink);
   --code-size: 0.9em;
+  --code-radius: 3px;
+  --code-border-width: 1px;
+  --code-border-color: var(--paperlive-code-border);
   font-family: var(--font-text);
   color: var(--text-normal);
   -webkit-font-smoothing: antialiased;
@@ -261,6 +279,13 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
 
 .markdown-rendered :is(h1, h2, h3, h4, h5, h6) {
   margin-block: var(--heading-spacing);
+}
+
+/* Obsidian 的字体加粗默认在当前字重上加 200，正文会变成 600，标题中又会叠到 900。 */
+.markdown-rendered :is(b, strong),
+.markdown-source-view.mod-cm6.is-live-preview .cm-line .cm-strong {
+  --link-weight: 700;
+  font-weight: 700;
 }
 
 .markdown-rendered :is(h1, h2),
@@ -394,15 +419,58 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
   margin-block: 0;
 }
 
+.markdown-preview-view.markdown-rendered hr {
+  margin-block: var(--font-text-size);
+}
+
+/* 与段落同行的代码不额外抬高基线。编辑时仍由 Obsidian 处理反引号两端的边框。 */
 .markdown-rendered :not(pre) > code,
-.markdown-source-view.mod-cm6.is-live-preview .cm-inline-code {
-  border-radius: 3px;
-  background-color: var(--paperlive-code);
+.markdown-source-view.mod-cm6.is-live-preview .cm-line:not(.HyperMD-codeblock) .cm-inline-code:not(.cm-formatting) {
+  padding: 0 2px;
+}
+
+.markdown-rendered :is(h1, h2, h3, h4, h5, h6) code,
+.markdown-source-view.mod-cm6.is-live-preview .HyperMD-header .cm-inline-code {
+  font-size: inherit;
 }
 
 .markdown-rendered pre,
-.markdown-source-view.mod-cm6 .HyperMD-codeblock {
+.markdown-source-view.mod-cm6.is-live-preview :is(.HyperMD-codeblock, .HyperMD-codeblock-bg) {
   --code-background: var(--table-header-background);
+}
+
+.markdown-rendered pre {
+  margin-block: 15px;
+  padding: 8px 4px 6px;
+  font-size: var(--code-size);
+  line-height: 1.6;
+}
+
+.markdown-rendered pre > code {
+  font-size: inherit;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-codeblock:not(.HyperMD-list-line) {
+  padding-inline: 5px;
+}
+
+/* 单独占一段的图片居中，不干预内嵌图标和带文字的图片行。 */
+.markdown-source-view.mod-cm6.is-live-preview .cm-content > .image-embed,
+.markdown-rendered .paperlive-standalone-image {
+  margin-inline: auto;
+  max-width: 100%;
+}
+
+.markdown-rendered .paperlive-standalone-image {
+  display: block;
+}
+
+.markdown-rendered .paperlive-standalone-image:not(img) {
+  width: fit-content;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-image-line:not(.cm-active) {
+  text-align: center;
 }
 
 /* Obsidian 的 callout 继续使用各自的图标、折叠状态与配色。 */

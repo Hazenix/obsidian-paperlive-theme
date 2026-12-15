@@ -1,5 +1,5 @@
-const { editorLivePreviewField, finishRenderMath, loadMathJax, MarkdownRenderer, Plugin, renderMath } = require("obsidian");
-const { Prec, StateField } = require("@codemirror/state");
+const { editorInfoField, editorLivePreviewField, finishRenderMath, loadMathJax, loadPrism, MarkdownRenderer, Plugin, renderMath } = require("obsidian");
+const { Prec, StateEffect, StateField } = require("@codemirror/state");
 const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
 
 const quotedListMarker = Decoration.mark({ class: "typora-quote-list-marker" });
@@ -152,7 +152,7 @@ function displayBlock(lines, index, from) {
   const opening = /^([ \t]*(?:>[ \t]*)*)(\$\$|\\\[)[ \t]*$/.exec(lines[index]);
   if (!opening) return null;
   const depth = opening[1].split(">").length - 1;
-  const prefix = new RegExp("^(?:[ \\t]*>[ \\t]?){" + depth + "}");
+  const prefix = quotePrefix(depth);
   const stop = opening[2] === "$$" ? "$$" : "\\]";
   const content = [];
   let to = from + lines[index].length;
@@ -178,33 +178,121 @@ function displayBlock(lines, index, from) {
   return null;
 }
 
-function fenceEnd(line, index) {
-  const opening = /^(?:[ \t]*>[ \t]*)*[ \t]*(`{3,}|~{3,})/.exec(line);
-  if (opening) {
-    return new RegExp("^(?:[ \\t]*>[ \\t]*)*[ \\t]*" + opening[1][0] + "{" + opening[1].length + ",}[ \\t]*$");
+// 只去掉开头已有的引用层级，代码中的 > 和缩进仍是代码的一部分。
+function quotePrefix(depth) {
+  return new RegExp("^(?:[ \\t]*>[ \\t]?){" + depth + "}");
+}
+
+// 编辑和阅读共用代码区间。未闭合的引用围栏在离开引用时结束，不能遮住后续正文。
+function codeSections(lines) {
+  const sections = new Map();
+  let offset = 0;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    const from = offset;
+    offset += line.length + 1;
+    const frontmatter = index === 0 && /^---[ \t]*$/.test(line);
+    const opening = /^([ \t]*(?:>[ \t]*)*)(`{3,}|~{3,})[ \t]*([^\s]*)/.exec(line);
+    if (!frontmatter && !opening) continue;
+    const depth = frontmatter ? 0 : opening[1].split(">").length - 1;
+    const prefix = quotePrefix(depth);
+    const close = frontmatter ? /^(?:---|\.\.\.)\s*$/ :
+      new RegExp("^[ \\t]*" + opening[2][0] + "{" + opening[2].length + ",}[ \\t]*$");
+    const rows = [];
+    let lastIndex = index;
+    let closed = false;
+    for (let next = index + 1; next < lines.length; next++) {
+      const marker = prefix.exec(lines[next]);
+      if (!marker) break;
+      const body = lines[next].slice(marker[0].length);
+      if (depth) rows.push({ at: offset + marker[0].length, body });
+      offset += lines[next].length + 1;
+      lastIndex = next;
+      if (close.test(body)) {
+        if (depth) rows.pop();
+        closed = true;
+        break;
+      }
+    }
+    if (frontmatter && !closed) {
+      offset = from + line.length + 1;
+      continue;
+    }
+    const language = opening?.[3].toLowerCase();
+    // Mermaid 等交互块仍由原有处理器接管。
+    const preview = closed && depth && rows.length && !/^(mermaid|dataview(js)?|query|ad-.*|tasks|chart)$/.test(language);
+    sections.set(index, { from, to: offset - 1, lastIndex, rows, language, preview, depth });
+    index = lastIndex;
   }
-  if (index === 0 && /^---\s*$/.test(line)) {
-    return /^(?:---|\.\.\.)\s*$/;
+  return sections;
+}
+
+class QuotedCodeWidget extends WidgetType {
+  constructor(section) {
+    super();
+    this.section = section;
   }
-  return null;
+
+  eq(other) {
+    const { from, language, rows } = this.section;
+    return from === other.section.from && language === other.section.language &&
+      rows.length === other.section.rows.length && rows.every((row, index) =>
+        row.body === other.section.rows[index].body && row.at === other.section.rows[index].at);
+  }
+
+  toDOM(view) {
+    const doc = view.dom.ownerDocument;
+    const container = doc.createElement("div");
+    container.className = "paperlive-quote-code markdown-rendered";
+    const pre = doc.createElement("pre");
+    const code = doc.createElement("code");
+    container.append(pre);
+    pre.append(code);
+    const { rows, language } = this.section;
+    const spans = rows.map(({ body }, index) => {
+      if (index) code.append("\n");
+      const span = doc.createElement("span");
+      span.className = "paperlive-code-row";
+      span.textContent = body;
+      code.append(span);
+      return span;
+    });
+    if (language && typeof loadPrism === "function") {
+      void loadPrism().then(prism => {
+        if (!Object.hasOwn(prism.languages, language) || !view.dom.contains(container)) return;
+        for (const span of spans) {
+          span.classList.add("language-" + language);
+          prism.highlightElement(span);
+        }
+        view.requestMeasure();
+      }).catch(error => console.warn("Paperlive: code highlight unavailable", error));
+    }
+    container.addEventListener("mousedown", event => {
+      if (event.button !== 0 || event.shiftKey || event.metaKey || event.ctrlKey) return;
+      event.preventDefault();
+      const row = spans.indexOf(event.target.closest(".paperlive-code-row"));
+      view.dispatch({ selection: { anchor: rows[Math.max(0, row)].at } });
+      view.focus();
+    });
+    return container;
+  }
 }
 
 // 按文档顺序编号。按 DOM 计数会随着 CodeMirror 滚出视口、回收元素而跳号。
-function indexBlocks(lines) {
+function indexBlocks(lines, sections = codeSections(lines)) {
   const blocks = new Map();
   let position = 0;
   let number = 0;
-  let fence = null;
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
     const from = position;
     position += line.length + 1;
-    if (fence) {
-      if (fence.test(line)) fence = null;
+    const section = sections.get(index);
+    if (section) {
+      position = section.to + 1;
+      index = section.lastIndex;
       continue;
     }
-    fence = fenceEnd(line, index);
-    if (fence) continue;
     if (!line.includes("$$") && !line.includes("\\[")) continue;
     const block = displayBlock(lines, index, from);
     if (!block) continue;
@@ -217,25 +305,24 @@ function indexBlocks(lines) {
 }
 
 // 从 Markdown 原文识别分隔符。阅读视图已把 \(x\) 和普通 (x) 都变成了 (x)。
-function findMath(text) {
+function findMath(text, sections) {
+  if (!text.includes("\\(") && !text.includes("\\[")) return [];
   const formulas = [];
-  if (!text.includes("\\(") && !text.includes("\\[")) return formulas;
-  const tokens = /^(?:[ \t]*>[ \t]*)*[ \t]*(`{3,}|~{3,})[^\n]*|`+|\\(?:\\|\(|\[)|\$\$?|\[\[|!\[|<(?=[a-z!/])|\]\(/gim;
-  if (/^---[ \t]*\r?\n/.test(text)) {
-    const end = /\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(text);
-    if (end) tokens.lastIndex = end.index + end[0].length;
+  let from = 0;
+  for (const section of (sections || codeSections(text.split("\n"))).values()) {
+    scanMath(text.slice(from, section.from), from, formulas);
+    from = section.to + 1;
   }
+  scanMath(text.slice(from), from, formulas);
+  return formulas;
+}
+
+function scanMath(text, offset, formulas) {
+  const tokens = /`+|\\(?:\\|\(|\[)|\$\$?|\[\[|!\[|<(?=[a-z!/])|\]\(/gi;
   let token;
   while ((token = tokens.exec(text))) {
-    const [mark, fence] = token;
+    const mark = token[0];
     const start = tokens.lastIndex;
-    if (fence) {
-      const close = new RegExp("^(?:[ \\t]*>[ \\t]*)*[ \\t]*" + fence[0] + "{" + fence.length + ",}[ \\t]*$", "gm");
-      close.lastIndex = start;
-      if (!close.exec(text)) break;
-      tokens.lastIndex = close.lastIndex;
-      continue;
-    }
     if (mark === "\\\\") continue;
     if (mark !== "\\(" && mark !== "\\[") {
       // 保留行内代码、原生数学、双链、图片和链接目标中的字面量。
@@ -259,9 +346,8 @@ function findMath(text) {
     const tex = text.slice(start, end).trim();
     if (!tex) continue;
     tokens.lastIndex = end + 2;
-    formulas.push({ from: token.index, to: end + 2, tex, display });
+    formulas.push({ from: offset + token.index, to: offset + end + 2, tex, display });
   }
-  return formulas;
 }
 
 function typeset(source, formula, doc) {
@@ -319,6 +405,11 @@ class FormulaWidget extends WidgetType {
 // 部分版本返回整篇文档，部分渲染器只传当前段。必须按段定位，避免把后面的 f(x) 当作前一段的 x。
 const readingSources = new WeakMap();
 function renderReadingMath(element, context) {
+  // :only-child 无法排除图片前后的文本节点，直接用它居中会把行内图标也挤到下一行。
+  for (const image of element.querySelectorAll("p > :is(img, .image-embed):only-child")) {
+    const standalone = [...image.parentElement.childNodes].every(node => node === image || !node.textContent.trim());
+    image.classList.toggle("paperlive-standalone-image", standalone && !image.matches(".link-favicon"));
+  }
   if (!/[([]/.test(element.textContent) && !element.querySelector(".math-block")) return;
   const section = context.getSectionInfo(element);
   if (!section) return;
@@ -345,6 +436,13 @@ function renderReadingMath(element, context) {
     });
   }
   return renderFormulas(element, source, blocks.filter(block => !block.native));
+}
+
+// DOM 遍历会跳过代码、链接和原生公式。原文也需要跳过这些内容，才能数对公式前的普通括号。
+function literalCount(before, visible) {
+  if (!before.includes(visible)) return 0;
+  const plain = before.replace(/(`+)[\s\S]*?\1|!?\[\[[^\n]*?\]\]|!?\[(?:\\.|[^\]\\\n])*\]\((?:\\.|[^()\\\n]|\([^()\n]*\))*\)|\$\$[\s\S]*?\$\$|\$[^$\n]+\$|<[^<>\n]+>/g, "\0");
+  return plain.split(visible).length - 1;
 }
 
 // 按原文查找 Markdown 转义后的文本，保持普通括号、链接、代码和已有公式不变。
@@ -389,7 +487,7 @@ async function renderFormulas(element, source, blocks = []) {
     const visible = raw.replace(/\\([!-/:-@[-\x60{-~])/g, "$1");
     // 同一段中，普通 (x) 可能排在数学 \(x\) 之前。
     const before = source.slice(sourceEnd, formula.from);
-    let skip = before.split(visible).length - 1;
+    let skip = literalCount(before, visible);
     let pos = text.indexOf(visible[0], offset);
     let end;
     const brokenEmphasis = new Set();
@@ -515,27 +613,96 @@ const tableGap = Decoration.line({ class: "paperlive-gap paperlive-table-gap" })
 const headingGap = Decoration.line({ class: "paperlive-gap paperlive-heading-gap" });
 const extraGap = Decoration.line({ class: "paperlive-gap paperlive-extra-gap" });
 const headingMarker = Decoration.replace({ reveal: "marker" });
+const imageLine = Decoration.line({ class: "paperlive-image-line" });
+const singleImage = /^(?:[ \t]*>[ \t]?)*[ \t]*!(?:\[\[[^\]]+\]\]|\[(?:\\.|[^\[\]\\]|\[[^\[\]]*\])*\]\((?:\\.|[^()\\]|\([^()]*\))+\))[ \t]*$/;
+
+// 说明跨行时，编辑器可能将第二行当成普通段落。仅预览能解析到库内附件的独立图片。
+function multilineImage(doc, index, app, notePath) {
+  const first = doc.line(index + 1);
+  if (!notePath || !app || !/^ {0,3}!\[(?!\[)/.test(first.text) || first.text.includes("](")) return null;
+  for (let next = first.number + 1; next <= doc.lines; next++) {
+    const last = doc.line(next);
+    if (!last.text.trim() || last.text.includes("![") || /^\s*(?:`{3,}|~{3,})/.test(last.text)) return null;
+    if (!last.text.includes("](")) continue;
+    const raw = doc.sliceString(first.from, last.to);
+    const flat = raw.replace(/[ \t]*\n[ \t]*/g, " ").trim();
+    if (!singleImage.test(flat)) return null;
+    const divider = flat.indexOf("](");
+    let path = flat.slice(divider + 2, -1).replace(/^<(.+)>$/, "$1").replace(/\\([()])/g, "$1");
+    try { path = decodeURIComponent(path); } catch { return null; }
+    if (/^(?:[a-z][a-z0-9+.-]*:|[/\\]{2})/i.test(path) || !/\.(?:png|jpe?g|webp|gif|svg|avif|bmp)$/i.test(path)) return null;
+    const file = app.metadataCache.getFirstLinkpathDest(path, notePath);
+    if (!file?.extension) return null;
+    const src = app.vault.getResourcePath(file);
+    const [, alt, width, height] = /^(.*?)(?:\|(\d+)(?:x(\d+))?)?$/.exec(flat.slice(2, divider));
+    return { from: first.from, to: last.to, next, src, raw, alt, width, height };
+  }
+  return null;
+}
+
+class MultilineImageWidget extends WidgetType {
+  constructor(image) {
+    super();
+    this.image = image;
+  }
+
+  eq(other) {
+    const { raw, from, src } = this.image;
+    return raw === other.image.raw && from === other.image.from && src === other.image.src;
+  }
+
+  toDOM(view) {
+    const { src, alt, width, height, raw, from } = this.image;
+    const container = view.dom.ownerDocument.createElement("div");
+    container.className = "paperlive-local-image";
+    const img = view.dom.ownerDocument.createElement("img");
+    img.alt = alt;
+    if (width) img.width = Number(width);
+    if (height) img.height = Number(height);
+    img.addEventListener("load", () => view.requestMeasure(), { once: true });
+    img.addEventListener("error", () => {
+      container.textContent = raw;
+      view.requestMeasure();
+    }, { once: true });
+    container.addEventListener("mousedown", event => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      event.preventDefault();
+      view.dispatch({ selection: { anchor: from + raw.indexOf("![") + 2 } });
+      view.focus();
+    });
+    container.append(img);
+    img.src = src;
+    return container;
+  }
+}
 
 // 在文档变化时建立一次索引。光标移动只需恢复选区内的源码，不重新扫描长笔记。
-function indexDocument(doc, plugin) {
+function indexDocument(doc, plugin, notePath) {
   const decorations = [];
   const text = doc.toString();
   const lines = text.split("\n");
-  const blocks = indexBlocks(lines);
-  const formulas = findMath(text);
+  const sections = codeSections(lines);
+  const blocks = indexBlocks(lines, sections);
+  const formulas = findMath(text, sections);
   let formulaIndex = 0;
-  let fence = null;
   let start = 0;
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
     const from = start;
     start += line.length + 1;
-    if (fence) {
-      if (fence.test(line)) fence = null;
+    const section = sections.get(index);
+    if (section) {
+      if (section.preview) {
+        decorations.push(Decoration.replace({
+          block: true,
+          reveal: "quoted-code",
+          widget: new QuotedCodeWidget(section),
+        }).range(from, section.to));
+      }
+      start = section.to + 1;
+      index = section.lastIndex;
       continue;
     }
-    fence = fenceEnd(line, index);
-    if (fence) continue;
     const math = blocks.get(index);
     if (math) {
       decorations.push(Decoration.replace({
@@ -546,10 +713,6 @@ function indexDocument(doc, plugin) {
       }).range(from, math.to));
       index = math.lastIndex;
       start = math.to + 1;
-      continue;
-    }
-    if (/^\s*\$\$\s*$/.test(line)) {
-      fence = /^\s*\$\$\s*$/;
       continue;
     }
     if (!line.trim() || /^(?:[ \t]*>)+[ \t]*$/.test(line)) {
@@ -576,6 +739,20 @@ function indexDocument(doc, plugin) {
       continue;
     }
 
+    if (line.includes("![")) {
+      if (singleImage.test(line)) decorations.push(imageLine.range(from));
+      else {
+        const image = multilineImage(doc, index, plugin.app, notePath);
+        if (image) {
+          decorations.push(Decoration.replace({
+            block: true, reveal: "image", widget: new MultilineImageWidget(image),
+          }).range(from, image.to));
+          index = image.next - 1;
+          start = image.to + 1;
+          continue;
+        }
+      }
+    }
     const heading = quotedHeadingPattern.exec(line);
     if (heading) {
       const level = heading[1].length;
@@ -612,14 +789,26 @@ function indexDocument(doc, plugin) {
 }
 
 function showSelection(index, selection) {
+  const add = [];
+  const { main } = selection;
+  if (selection.ranges.length === 1 && main.empty) {
+    index.between(main.head, main.head, (from, to, decoration) => {
+      const widget = decoration.spec.widget;
+      // 原生 $$ 已有编辑预览。补上反斜杠公式编辑时的实时排版，光标仍在原始文本中。
+      if (widget?.formula?.block && !widget.formula.native) {
+        add.push(Decoration.widget({ widget, block: true, side: 1, reveal: "math-preview" }).range(to));
+      }
+    });
+  }
   return index.update({
+    add,
     filterFrom: selection.ranges[0].from,
     filterTo: selection.ranges[selection.ranges.length - 1].to,
     filter(from, to, decoration) {
       const { reveal } = decoration.spec;
       if (!reveal) return true;
       return !selection.ranges.some(range => {
-        if (reveal === "table" || reveal === "quoted-math" || reveal === "block-math") return range.from <= to && range.to >= from;
+        if (decoration.spec.block) return range.from <= to && range.to >= from;
         if (reveal === "marker") return range.from < to && range.to >= from;
         return range.from < to && range.to > from;
       });
@@ -627,25 +816,41 @@ function showSelection(index, selection) {
   });
 }
 
+const editorFocus = StateEffect.define();
+
+function previewState(index, selection, focused) {
+  // 切到另一个分栏后，Obsidian 仍保留旧选区。此时只收起预览源码，不调整光标或撤销栈。
+  return { index, focused, visible: focused ? showSelection(index, selection) : index };
+}
+
 module.exports = class QuoteListLivePreview extends Plugin {
   async onload() {
     await loadMathJax();
-    const build = state => {
+    const build = (state, focused = true) => {
       if (!state.field(editorLivePreviewField, false)) return null;
-      const index = indexDocument(state.doc, this);
-      return { index, visible: showSelection(index, state.selection) };
+      const info = editorInfoField && state.field(editorInfoField, false);
+      const index = indexDocument(state.doc, this, info?.file?.path);
+      return previewState(index, state.selection, focused);
     };
-    this.registerEditorExtension([ViewPlugin.fromClass(WidgetMathPreview), StateField.define({
+    const field = StateField.define({
       create: build,
       update(value, transaction) {
         const state = transaction.state;
+        const focus = transaction.effects.find(effect => effect.is(editorFocus));
+        const focused = focus?.value ?? value?.focused ?? true;
         if (transaction.docChanged || transaction.reconfigured ||
-            Boolean(value) !== Boolean(state.field(editorLivePreviewField, false))) return build(state);
-        if (!value || !transaction.selection) return value;
-        return { index: value.index, visible: showSelection(value.index, state.selection) };
+            Boolean(value) !== Boolean(state.field(editorLivePreviewField, false))) return build(state, focused);
+        if (!value || (!transaction.selection && !focus)) return value;
+        return previewState(value.index, state.selection, focused);
       },
       provide: field => Prec.highest(EditorView.decorations.from(field, value => value?.visible ?? Decoration.none)),
-    })]);
+    });
+    this.registerEditorExtension([
+      ViewPlugin.fromClass(WidgetMathPreview),
+      field,
+      EditorView.focusChangeEffect?.of((state, focused) =>
+        state.field(field, false) ? editorFocus.of(focused) : null) ?? [],
+    ]);
     this.registerMarkdownPostProcessor(renderReadingMath);
   }
 };

@@ -9,6 +9,9 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 操作 | 结果 |
 | --- | --- |
 | 点击 `\(…\)` 或 `\[…\]` 公式 | 编辑该处 TeX，移开光标后恢复排版 |
+| 编辑独占多行的 `\[…\]` 公式 | 在源码下同步预览结果，离开后只显示排版结果 |
+| 点击引用里的代码 | 光标进入对应源码行，保留缩进和代码里的大于号 |
+| 切到另一个分栏 | 收起原分栏中的公式、引用表格和代码源码，保留编辑位置 |
 | 点击引用表格的单元格 | 编辑该格的 Markdown，按 Enter 或移开焦点确认 |
 | Tab / Shift+Tab | 确认当前格并向后或向前移动 |
 | Esc | 取消当前格的修改 |
@@ -18,8 +21,22 @@ Click a formula to edit TeX. Click a quoted table cell to edit its Markdown. Ent
 
 普通表格沿用 Obsidian 原生编辑器。引用表格需有首尾竖线、有效分隔行和一致的引用前缀。预览不会批量改写笔记。确认单元格修改时只更新该格，原有表格分隔线和其余单元格保持不变。源码模式不启用预览。
 
+Standalone images are centered. For multiline image descriptions the plugin resolves local files through the current note's vault. Click the image to edit the Markdown. Code examples in blockquotes preserve indentation and literal symbols.
+
+独立图片居中，段落中的行内图片保留原位。图片说明跨行时，插件仅通过当前笔记所在的知识库解析本地附件。点图可编辑 Markdown。附件缺失或无法加载时保留原文。
+
 ## Verification / 验证
 
 From the repository root with Node.js 24, run `npm ci --prefix tests` and `npm test --prefix tests`. The suite uses CodeMirror and Markdown-it with a simulated Obsidian host and MathJax. Check the real fonts, TeX rendering and interactions in [preview.md](../../preview.md).
 
 使用 Node.js 24 在仓库根目录运行 `npm ci --prefix tests` 和 `npm test --prefix tests`。测试使用真实 CodeMirror 和 Markdown-it，模拟 Obsidian 宿主与 MathJax。用 [preview.md](../../preview.md) 在应用内核对字体、公式和编辑操作。
+
+For an optional local comparison on macOS, pass Obsidian's extracted `app.css` and the Typora `TypeMark/style` directory to the command below. The stylesheets stay on your machine.
+
+在 macOS 上还可以用本机的 Obsidian `app.css` 和 Typora `TypeMark/style` 目录做对照。在仓库根目录执行以下命令，将两个参数替换为本机路径。
+
+```sh
+npm run compare --prefix tests -- "/path/to/app.css" "/path/to/TypeMark/style"
+```
+
+脚本用 jsdom 对比浅色正文和实时阅览中对应元素的计算样式，单独列出表格行高。它无法测量字形、换行、折叠边框或真实光标位置。这些项目仍需在相同字号和栏宽下用两个应用打开同一篇文稿核对。
