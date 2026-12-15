@@ -16,15 +16,18 @@ const content = [
   "<blockquote><p>引用 <strong>重点</strong></p></blockquote>",
   "<ul><li>项目</li></ul><ol><li>步骤</li></ol>",
   '<pre class="md-fences">value = 1</pre><hr>',
-  "<table><thead><tr><th>标题</th></tr></thead><tbody><tr><td>1</td></tr><tr><td>2</td></tr></tbody></table>",
+  "<table><thead><tr><th>标题</th><th>说明</th></tr></thead><tbody><tr><td>1</td><td>第一行<br>第二行</td></tr><tr><td>2</td><td>单行</td></tr></tbody></table>",
+  "<blockquote><table><thead><tr><th>引用表头</th></tr></thead><tbody><tr><td>第一行<br>第二行</td></tr></tbody></table></blockquote>",
 ].join("");
 const editor = '<div class="markdown-source-view mod-cm6 is-live-preview"><div class="cm-s-obsidian">' +
   [1, 2, 3, 4, 5, 6].map(level =>
     '<div class="cm-line HyperMD-header HyperMD-header-' + level + '">Heading 标题</div>').join("") +
   '<div class="cm-line"><span class="cm-strong">重点</span><span class="cm-inline-code">variable</span></div>' +
   '<div class="cm-line HyperMD-codeblock">value = 1</div>' +
-  '<div class="cm-table-widget"><div class="table-wrapper"><table class="table-editor">' +
-  '<tbody><tr><td><div class="table-cell-wrapper">1</div></td></tr></tbody></table></div></div>' +
+  '<div class="cm-table-widget markdown-rendered"><div class="table-wrapper"><table class="table-editor">' +
+  '<thead><tr><th><div class="table-cell-wrapper">标题</div></th></tr></thead>' +
+  '<tbody><tr><td><div class="table-cell-wrapper">第一行<br>第二行</div></td></tr></tbody></table></div></div>' +
+  '<div class="typora-quote-table markdown-rendered"><table><thead><tr><th>引用表头</th></tr></thead><tbody><tr><td>第一行<br>第二行</td></tr></tbody></table></div>' +
   '</div></div>';
 
 function styleReader(html, files) {
@@ -81,9 +84,16 @@ compare("p code", "p code", [...type, ...box, "borderTopWidth", "borderTopColor"
 compare("p code", ".cm-inline-code", [...type, ...box, "borderTopWidth", "borderTopColor"]);
 compare("pre", "pre", [...type, ...box]);
 compare("pre", ".HyperMD-codeblock");
-// Typora 由 tr 与 th 共同绘制表格边线。应用间比较文字和内边距，实际行高以截图复核。
-for (const selector of ["td", "th", ".table-cell-wrapper"]) {
-  compare(selector === "th" ? "th" : "td", selector, ["fontSize", "fontWeight", "color", ...box.slice(0, 4)]);
+// 实时阅览中的内边距属于 wrapper，垂直对齐由外层单元格控制。
+for (const tag of ["td", "th"]) {
+  const cell = ".cm-table-widget " + tag;
+  const visual = [...type, ...box.slice(0, 4), "whiteSpace", "overflowWrap"];
+  const layout = ["verticalAlign", "minWidth", "wordBreak"];
+  compare(tag, ".markdown-preview-view " + tag, [...visual, ...layout]);
+  compare(tag, cell, layout);
+  compare(tag, cell + " .table-cell-wrapper", visual);
+  compare("blockquote " + tag, ".typora-quote-table " + tag, [...visual, ...layout]);
+  compare("blockquote " + tag, ".markdown-preview-view blockquote " + tag, [...visual, ...layout]);
 }
 // 两套 CSS 分别在 ul/ol 和 li 上实现列表缩进。
 for (const selector of ["ul", "ol"]) {

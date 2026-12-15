@@ -142,21 +142,21 @@ test("quoted cells preserve surrounding Markdown, allow Tab and Escape, and reje
   }
   const click = (index, altKey = false) => dom.querySelectorAll("td")[index]
     .dispatchEvent(new document.defaultView.MouseEvent("mousedown", { button: 0, bubbles: true, altKey }));
-  const key = key => dom.querySelector("input")
+  const key = key => dom.querySelector("textarea.paperlive-cell-input")
     .dispatchEvent(new document.defaultView.KeyboardEvent("keydown", { key, bubbles: true }));
   await draw();
   click(0);
-  assert.equal(dom.querySelector("input").value, "a\\|b");
-  dom.querySelector("input").value = "c|d";
+  assert.equal(dom.querySelector("textarea.paperlive-cell-input").value, "a\\|b");
+  dom.querySelector("textarea.paperlive-cell-input").value = "c|d";
   key("Tab");
   await draw();
-  assert.equal(dom.querySelector("input").value, "42");
-  dom.querySelector("input").value = "43";
+  assert.equal(dom.querySelector("textarea.paperlive-cell-input").value, "42");
+  dom.querySelector("textarea.paperlive-cell-input").value = "43";
   key("Escape");
   const edited = original.replace("a\\|b", "c\\|d");
   assert.equal(view.state.doc.toString(), edited);
   click(1);
-  dom.querySelector("input").value = "44";
+  dom.querySelector("textarea.paperlive-cell-input").value = "44";
   view.dispatch({ changes: { from: 0, insert: "prefix" } });
   key("Enter");
   assert.equal(view.state.doc.toString(), "prefix" + edited);
@@ -236,7 +236,7 @@ test("a mounted CodeMirror editor shows numbered math, editing and undo preserve
     assert.deepEqual([...view.dom.querySelectorAll("[data-paperlive-number]")].map(el => el.dataset.paperliveNumber), ["1", "2"]);
     const cell = view.dom.querySelector(".typora-quote-table td");
     cell.dispatchEvent(new win.MouseEvent("mousedown", { button: 0, bubbles: true, cancelable: true }));
-    const field = cell.querySelector("input");
+    const field = cell.querySelector("textarea.paperlive-cell-input");
     field.value = "z";
     field.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     assert.equal(view.state.doc.toString(), doc.replace("| x |", "| z |"));
@@ -375,5 +375,66 @@ test("leaving the editor restores typography without losing the caret or dirtyin
     state = state.update({ effects: focus(state, true) }).state;
     assert.equal(widgets(state, type).length, 0);
     assert.equal(state.doc.toString(), text);
+  }
+});
+
+test("quoted cell line breaks round trip, Shift+Enter stays inside the cell, and paste preserves the row", async () => {
+  const first = "引言\n\n> |项目|描述|\n> |---|---|\n> | A | ";
+  const initial = "上行<br />下行与 " + "\x60<br>\x60";
+  const last = " |\n> | B | unchanged |\n\n尾段";
+  const dom = document.createElement("div");
+  const view = {
+    dom, state: editor(first + initial + last), focus() {}, requestMeasure() {},
+    dispatch(change) { this.state = this.state.update(change).state; },
+  };
+  async function openCell() {
+    const table = widgets(view.state, "table")[0].toDOM(view);
+    dom.replaceChildren(table);
+    await new Promise(resolve => setImmediate(resolve));
+    const cell = dom.querySelectorAll("td")[1];
+    cell.dispatchEvent(new document.defaultView.MouseEvent("mousedown", { button: 0, bubbles: true }));
+    return cell.querySelector("textarea");
+  }
+  const enter = (area, options = {}) => area.dispatchEvent(new document.defaultView.KeyboardEvent("keydown",
+    { key: "Enter", cancelable: true, bubbles: true, ...options }));
+  let area = await openCell();
+  assert.ok(area);
+  assert.equal(area.value, "上行\n下行与 \x60<br>\x60");
+  assert.equal(enter(area, { isComposing: true }), true);
+  assert.equal(enter(area, { shiftKey: true }), true);
+  assert.ok(dom.contains(area));
+  enter(area);
+  assert.equal(view.state.doc.toString(), first + initial + last);
+  area = await openCell();
+  area.value += "\n新行 | 末尾\r\n另一行";
+  enter(area);
+  assert.equal(view.state.doc.toString(), first + initial + "<br>新行 \\| 末尾<br>另一行" + last);
+  area = await openCell();
+  assert.equal(area.value.split("\n").length, 4);
+  assert.equal(dom.querySelectorAll("tr").length, 3);
+});
+
+test("a pointer click places the caret in a quoted cell without selecting all its text", async () => {
+  const text = "intro\n> | 名称 | 备注 |\n> | --- | --- |\n> | 房屋面积 | 注释 |";
+  const dom = document.createElement("div");
+  const view = {
+    dom, state: editor(text), focus() {}, requestMeasure() {},
+    dispatch(change) { this.state = this.state.update(change).state; },
+  };
+  dom.append(widgets(view.state, "table")[0].toDOM(view));
+  await new Promise(resolve => setImmediate(resolve));
+  const td = dom.querySelector("td");
+  const original = document.caretPositionFromPoint;
+  document.caretPositionFromPoint = () => ({ offsetNode: td.firstChild, offset: 2 });
+  try {
+    td.dispatchEvent(new document.defaultView.MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 36, clientY: 20 }));
+    const input = td.querySelector("textarea");
+    assert.equal(input.selectionStart, 2);
+    assert.equal(input.selectionEnd, 2);
+    input.setRangeText("建筑", input.selectionStart, input.selectionEnd, "end");
+    input.dispatchEvent(new document.defaultView.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    assert.equal(view.state.doc.toString(), text.replace("房屋面积", "房屋建筑面积"));
+  } finally {
+    document.caretPositionFromPoint = original;
   }
 });

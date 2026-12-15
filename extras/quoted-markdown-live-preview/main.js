@@ -28,10 +28,46 @@ function cellRange(doc, start, row, column) {
 
 const nextCell = new WeakMap();
 
+// 表格只有一行 Markdown。编辑时把换行标签还原为真实换行，行内代码和转义字符保持原样。
+function cellText(source) {
+  const breaks = [];
+  const text = source.replace(/(`+).*?\1|\\.|<br\s*\/?>/gi, part => {
+    if (part[0] !== "<") return part;
+    breaks.push(part);
+    return "\n";
+  });
+  return {
+    text,
+    markdown(value) {
+      if (value === text) return source;
+      let index = 0;
+      return value.replace(/\\.|[|\n]/g, part => {
+        if (part === "\n") return breaks[index++] ?? "<br>";
+        return part === "|" ? "\\|" : part;
+      });
+    },
+  };
+}
+
+// 点击单元格时尽量保留指针位置。公式等控件没有一一对应的源码位置，回退到末尾，避免误覆盖整格。
+function pointerOffset(cell, event) {
+  const doc = cell.ownerDocument;
+  const point = doc.caretPositionFromPoint?.(event.clientX, event.clientY);
+  const legacy = point ? null : doc.caretRangeFromPoint?.(event.clientX, event.clientY);
+  const node = point?.offsetNode ?? legacy?.startContainer;
+  if (!node || !cell.contains(node)) return null;
+  const range = doc.createRange();
+  range.selectNodeContents(cell);
+  range.setEnd(node, point?.offset ?? legacy.startOffset);
+  const before = range.cloneContents();
+  for (const br of before.querySelectorAll("br")) br.replaceWith("\n");
+  return { before: before.textContent, text: node.nodeType === 3 ? node.textContent : "", offset: point?.offset ?? legacy.startOffset };
+}
+
 function enableTableEditing(view, container, start) {
   const cells = [...container.querySelectorAll("th, td")];
   let finish;
-  function edit(index) {
+  function edit(index, pointer) {
     const cell = cells[index];
     if (!cell || view.state.readOnly || !view.state.facet(EditorView.editable)) return;
     const doc = view.state.doc;
@@ -39,26 +75,42 @@ function enableTableEditing(view, container, start) {
     const column = cell.cellIndex;
     const range = cellRange(doc, start, row, column);
     if (!range) return;
-    const input = container.ownerDocument.createElement("input");
-    input.type = "text";
+    const draft = cellText(range.value);
+    const input = container.ownerDocument.createElement("textarea");
+    input.rows = 1;
     input.className = "paperlive-cell-input";
     input.setAttribute("aria-label", "表格第 " + (row + 1) + " 行第 " + (column + 1) + " 列");
-    input.value = range.value;
+    input.value = draft.text;
     const original = [...cell.childNodes];
+    // textarea 自带固有宽度，不能让它在点进单元格时把整表重新分栏。
+    const cellWidth = cell.getBoundingClientRect().width;
+    const previousWidth = cell.style.width;
+    if (cellWidth) cell.style.width = cellWidth + "px";
     cell.replaceChildren(input);
-    finish = (save, next, focus = true) => {
+    const autosize = !container.ownerDocument.defaultView.CSS?.supports?.("field-sizing", "content");
+    function resize() {
+      if (autosize) {
+        input.style.height = "auto";
+        input.style.height = input.scrollHeight + "px";
+      }
+      view.requestMeasure?.();
+    }
+    resize();
+    input.addEventListener("input", resize);
+    finish = (save, next, focus = true, nextPointer) => {
       if (!finish || !cell.contains(input)) return;
       finish = null;
       // 点击、取消和外部同步都不能触发对旧偏移的写入。
-      const value = input.value.replace(/\\.|[|]/g, part => part === "|" ? "\\|" : part);
+      const value = draft.markdown(input.value);
       cell.replaceChildren(...original);
+      cell.style.width = previousWidth;
       if (!view.state.doc.eq(doc) || !view.dom.contains(container)) return;
       if (save && value !== range.value && !view.state.readOnly && view.state.facet(EditorView.editable)) {
-        if (cells[next]) nextCell.set(view, { start, index: next });
+        if (cells[next]) nextCell.set(view, { start, index: next, pointer: nextPointer });
         view.dispatch({ changes: { from: range.from, to: range.to, insert: value }, userEvent: "input.type" });
         if (cells[next]) return;
       } else if (cells[next]) {
-        edit(next);
+        edit(next, nextPointer);
         return;
       }
       if (focus) view.focus();
@@ -66,30 +118,44 @@ function enableTableEditing(view, container, start) {
     input.addEventListener("keydown", event => {
       event.stopPropagation();
       if (event.isComposing || !["Enter", "Tab", "Escape"].includes(event.key)) return;
+      if (event.key === "Enter" && event.shiftKey) return;
       event.preventDefault();
       const next = event.key === "Tab" ? index + (event.shiftKey ? -1 : 1) : undefined;
       finish?.(event.key !== "Escape", next);
     });
     input.addEventListener("blur", () => finish?.(true, undefined, false), { once: true });
     input.focus({ preventScroll: true });
-    input.select();
+    if (pointer === undefined) {
+      input.select();
+    } else {
+      let caret = draft.text.length;
+      if (pointer && draft.text.startsWith(pointer.before)) caret = pointer.before.length;
+      else if (pointer?.text) {
+        const at = draft.text.indexOf(pointer.text);
+        if (at >= 0 && at === draft.text.lastIndexOf(pointer.text)) caret = at + pointer.offset;
+      }
+      input.setSelectionRange(caret, caret);
+    }
   }
 
   container.addEventListener("mousedown", event => {
-    if (event.button !== 0 || event.target.closest("a, button, input")) return;
+    if (event.button !== 0 || event.target.closest("a, button, input, textarea")) return;
     const index = cells.indexOf(event.target.closest("th, td"));
     event.preventDefault();
     if (event.altKey || index < 0) {
       finish?.(true);
       view.dispatch({ selection: { anchor: start } });
       view.focus();
-    } else if (finish) finish(true, index);
-    else edit(index);
+    } else {
+      const pointer = pointerOffset(cells[index], event);
+      if (finish) finish(true, index, true, pointer);
+      else edit(index, pointer);
+    }
   });
   const pending = nextCell.get(view);
   if (pending?.start === start && view.dom.contains(container)) {
     nextCell.delete(view);
-    edit(pending.index);
+    edit(pending.index, pending.pointer);
   }
 }
 

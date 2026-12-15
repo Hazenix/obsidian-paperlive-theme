@@ -95,22 +95,35 @@
   margin: 0;
 }
 
+.typora-quote-table :is(th, td) {
+  overflow-wrap: break-word;
+}
+
 .typora-quote-table :is(td, th):has(> .paperlive-cell-input) {
   outline: 1px solid var(--interactive-accent);
   outline-offset: -1px;
 }
 
-.typora-quote-table input.paperlive-cell-input[type="text"] {
+.typora-quote-table textarea.paperlive-cell-input {
   display: block;
+  box-sizing: border-box;
   width: 100%;
-  min-width: 2ch;
-  height: 1.5625em;
+  min-width: 1ch;
+  height: auto;
+  min-height: 1lh;
+  field-sizing: content;
+  resize: none;
+  overflow-y: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
   padding: 0;
   border: 0;
   box-shadow: none;
   background: transparent;
   color: inherit;
   font: inherit;
+  line-height: var(--table-line-height, 1.6);
   text-align: inherit;
 }
 

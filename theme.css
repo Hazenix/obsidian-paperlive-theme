@@ -230,7 +230,10 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
   --list-bullet-size: 0.38em;
   --indentation-guide-width: 0;
   --table-text-size: 1em;
-  --table-line-height: 1.5625;
+  --table-line-height: 1.6;
+  --table-cell-vertical-alignment: middle;
+  --table-column-min-width: auto;
+  --table-white-space: normal;
   --table-header-weight: 700;
   --table-header-color: var(--paperlive-ink);
   --table-row-alt-background: transparent;
@@ -396,6 +399,12 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
 .markdown-rendered :is(th, td):not(.cm-table-widget *),
 .markdown-source-view.mod-cm6 .cm-table-widget .table-cell-wrapper {
   padding: 6px 13px;
+}
+
+/* 编辑器单元格的内容层占满行高，长行旁的短文本也要在内容层中居中。 */
+.markdown-source-view.mod-cm6.is-live-preview .cm-table-widget .table-cell-wrapper {
+  align-content: center;
+  overflow-wrap: break-word;
 }
 
 .markdown-rendered th,
