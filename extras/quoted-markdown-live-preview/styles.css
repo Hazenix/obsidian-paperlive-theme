@@ -127,17 +127,16 @@
   text-align: inherit;
 }
 
-/* 空行仍可用方向键进入。列表之间只留半个段间距，表格外层已自带拖拽留白。 */
+/* 空行也是编辑行。保留正文行高，光标进出时相邻文本不会跳动。 */
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-gap {
   padding-block: 0;
-  line-height: 0.8;
   --indentation-guide-width: 0;
 }
 
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-heading-gap { line-height: 1; }
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-list-gap { line-height: 0.45; }
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-table-gap { line-height: 0.25; }
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-extra-gap { line-height: 0.4; }
+/* Markdown 段落分隔符没有光标落点，间距和阅读视图一致。 */
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-paragraph-break {
+  height: var(--p-spacing, 0.8em);
+}
 
 .paperlive-local-image {
   text-align: center;

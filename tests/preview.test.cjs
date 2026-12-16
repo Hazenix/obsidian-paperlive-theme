@@ -50,6 +50,134 @@ function widgets(state, type = "math") {
   return found;
 }
 
+// 用挂载的编辑器验证实际的键盘事件、段间距与撤销，不在测试里模拟换行实现。
+function mountEditor(t, doc, preview = true) {
+  const { history } = require("@codemirror/commands");
+  const win = document.defaultView;
+  win.requestAnimationFrame = callback => setTimeout(callback, 16);
+  win.cancelAnimationFrame = clearTimeout;
+  const prior = { window: global.window, document: global.document, Window: global.Window, MutationObserver: global.MutationObserver };
+  Object.assign(global, { window: win, document, Window: win.Window, MutationObserver: win.MutationObserver });
+  const parent = document.body.appendChild(document.createElement("div"));
+  parent.className = "markdown-source-view mod-cm6 is-live-preview";
+  const view = new EditorView({ parent, doc, extensions: [history(), preview ? live : [], plugin.extension] });
+  t.after(() => {
+    view.destroy();
+    parent.remove();
+    Object.assign(global, prior);
+  });
+  return view;
+}
+
+function pressReturn(view, options = {}) {
+  const event = new document.defaultView.KeyboardEvent("keydown", {
+    key: "Enter", code: "Enter", bubbles: true, cancelable: true, ...options,
+  });
+  view.contentDOM.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+test("Enter splits a paragraph in one undo step, Shift+Enter keeps the same paragraph", t => {
+  const { undo, redo, deleteCharBackward } = require("@codemirror/commands");
+  const view = mountEditor(t, "甲乙");
+  view.dispatch({ selection: { anchor: 1 } });
+  assert.ok(pressReturn(view));
+  assert.equal(view.state.doc.toString(), "甲\n\n乙");
+  assert.equal(view.state.selection.main.head, 3);
+  assert.equal(view.contentDOM.querySelectorAll(".paperlive-paragraph-break").length, 1);
+  assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, 2);
+  assert.ok(undo(view));
+  assert.equal(view.state.doc.toString(), "甲乙");
+  assert.ok(redo(view));
+  assert.ok(deleteCharBackward(view));
+  assert.equal(view.state.doc.toString(), "甲乙");
+  assert.ok(pressReturn(view, { shiftKey: true }));
+  assert.equal(view.state.doc.toString(), "甲\n乙");
+  assert.equal(view.contentDOM.querySelectorAll(".paperlive-paragraph-break").length, 0);
+});
+
+test("cursor motion crosses a paragraph separator in one step and keeps soft breaks editable", t => {
+  const { cursorCharForward, cursorCharBackward } = require("@codemirror/commands");
+  const view = mountEditor(t, "甲乙丙");
+  view.dispatch({ selection: { anchor: 1 } });
+  assert.ok(pressReturn(view, { shiftKey: true }));
+  view.dispatch({ selection: { anchor: 3 } });
+  assert.ok(pressReturn(view));
+  assert.equal(view.state.doc.toString(), "甲\n乙\n\n丙");
+  for (const expected of [3, 2, 1]) {
+    assert.ok(cursorCharBackward(view));
+    assert.equal(view.state.selection.main.head, expected);
+  }
+  for (const expected of [2, 3, 5]) {
+    assert.ok(cursorCharForward(view));
+    assert.equal(view.state.selection.main.head, expected);
+  }
+});
+
+test("successive Enter presses each add one editable row with a single paragraph gap", t => {
+  const view = mountEditor(t, "正文");
+  view.dispatch({ selection: { anchor: 2 } });
+  for (let count = 1; count <= 4; count++) {
+    assert.ok(pressReturn(view));
+    assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, count + 1);
+    assert.equal(view.contentDOM.querySelectorAll(".paperlive-paragraph-break").length, count);
+    assert.equal(view.state.selection.main.head, view.state.doc.length);
+  }
+});
+
+test("consecutive soft returns remain separate editable lines as text is inserted or deleted", t => {
+  const view = mountEditor(t, "正文");
+  view.dispatch({ selection: { anchor: 2 } });
+  for (let i = 0; i < 3; i++) assert.ok(pressReturn(view, { shiftKey: true }));
+  assert.equal(view.state.doc.toString(), "正文\n\n\n");
+  assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, 4);
+  assert.ok(pressReturn(view));
+  view.dispatch({ changes: { from: 0, insert: "前缀" } });
+  assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, 5);
+  assert.equal(view.contentDOM.querySelectorAll(".paperlive-paragraph-break").length, 1);
+  view.dispatch({ changes: { from: 4, to: 7 } });
+  assert.equal(view.state.doc.toString(), "前缀正文\n\n");
+  assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, 2);
+});
+
+test("blank rows beside lists, quotes and tables stay editable as the caret moves", t => {
+  const doc = ["- 甲", "", "- 乙", "", "> 引用", "", "| 标题 |", "| --- |", "| 内容 |", "", "正文"].join("\n");
+  const view = mountEditor(t, doc);
+  for (const number of [2, 4, 6, 10, 11]) {
+    view.dispatch({ selection: { anchor: view.state.doc.line(number).from } });
+    assert.equal(view.contentDOM.querySelectorAll(".cm-line.paperlive-gap").length, 4);
+    assert.equal(view.contentDOM.querySelectorAll(".paperlive-paragraph-break").length, 0);
+    assert.equal(view.state.doc.toString(), doc);
+  }
+});
+
+test("Enter respects Markdown blocks, suggestions, composition and shortcuts", t => {
+  const doc = [
+    "---", "key: value", "---", "~~~", "example", "", "code", "~~~", "$$", "x", "$$",
+    "> [!tip]", "> 提示", "- item", "1. item", "| a | b |", "| --- | --- |", "    indent", "正文",
+  ].join("\n");
+  const view = mountEditor(t, doc);
+  for (let i = 1; i < view.state.doc.lines; i++) {
+    view.dispatch({ selection: { anchor: view.state.doc.line(i).to } });
+    assert.equal(pressReturn(view), false, "line " + i);
+    assert.equal(pressReturn(view, { shiftKey: true }), false);
+  }
+  view.dispatch({ selection: { anchor: doc.length } });
+  for (const key of ["ctrlKey", "metaKey", "altKey", "isComposing"]) {
+    assert.equal(pressReturn(view, { [key]: true }), false, key);
+  }
+  const suggestion = document.body.appendChild(document.createElement("div"));
+  suggestion.className = "suggestion-container";
+  try { assert.equal(pressReturn(view), false); } finally { suggestion.remove(); }
+  assert.equal(view.state.doc.toString(), doc);
+});
+
+test("source mode leaves paragraph breaks and keyboard behavior alone", t => {
+  const view = mountEditor(t, "a\n\nb", false);
+  assert.equal(pressReturn(view), false);
+  assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, 3);
+});
+
 test("inactive-line escape hiding cannot swallow the formula widget", () => {
   const state = editor("a \\(x\\) b");
   const escape = Decoration.set([Decoration.replace({}).range(2, 3)]);
@@ -217,48 +345,37 @@ test("native cells and callouts render without modifying the cell being edited",
   }
 });
 
-test("a mounted CodeMirror editor shows numbered math, editing and undo preserve the source", async () => {
-  const { undo, history } = require("@codemirror/commands");
+test("a mounted CodeMirror editor shows numbered math, editing and undo preserve the source", async t => {
+  const { undo } = require("@codemirror/commands");
   const win = document.defaultView;
-  win.requestAnimationFrame = callback => setTimeout(callback, 16);
-  win.cancelAnimationFrame = clearTimeout;
-  const prior = { window: global.window, document: global.document, Window: global.Window, MutationObserver: global.MutationObserver };
-  Object.assign(global, { window: win, document, Window: win.Window, MutationObserver: win.MutationObserver });
   const doc = [
     "intro", "", "> | 名称 | 说明 |", "> | --- | --- |", "> | x | 变量 |",
     "", "> $$", "> t>0", "> $$", "", "\\[", "f(x)=wx+b", "\\]", "", "end",
   ].join("\n");
-  const view = new EditorView({
-    parent: document.body, doc, extensions: [history(), live, plugin.extension],
-  });
-  try {
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual([...view.dom.querySelectorAll("[data-paperlive-number]")].map(el => el.dataset.paperliveNumber), ["1", "2"]);
-    const cell = view.dom.querySelector(".typora-quote-table td");
-    cell.dispatchEvent(new win.MouseEvent("mousedown", { button: 0, bubbles: true, cancelable: true }));
-    const field = cell.querySelector("textarea.paperlive-cell-input");
-    field.value = "z";
-    field.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    assert.equal(view.state.doc.toString(), doc.replace("| x |", "| z |"));
-    assert.equal(undo(view), true);
-    assert.equal(view.state.doc.toString(), doc);
-    view.dispatch({ selection: { anchor: doc.indexOf("t>0") } });
-    assert.equal(view.dom.querySelectorAll("[data-paperlive-number]").length, 1);
-    assert.equal(view.dom.querySelector("[data-paperlive-number]").dataset.paperliveNumber, "2");
-    const position = doc.indexOf("wx+b");
-    view.dispatch({ selection: { anchor: position } });
-    const output = () => view.dom.querySelector('[data-paperlive-number="2"] mjx-container')?.textContent;
-    assert.equal(output(), "f(x)=wx+b");
-    assert.ok(view.contentDOM.textContent.includes("\\["));
-    view.dispatch({ changes: { from: position, to: position + 1, insert: "3" } });
-    assert.equal(output(), "f(x)=3x+b");
-    view.dispatch({ selection: { anchor: 0 } });
-    assert.equal(view.dom.querySelectorAll('[data-paperlive-number="2"]').length, 1);
-    assert.equal(view.contentDOM.textContent.includes("\\["), false);
-  } finally {
-    view.destroy();
-    Object.assign(global, prior);
-  }
+  const view = mountEditor(t, doc);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([...view.dom.querySelectorAll("[data-paperlive-number]")].map(el => el.dataset.paperliveNumber), ["1", "2"]);
+  const cell = view.dom.querySelector(".typora-quote-table td");
+  cell.dispatchEvent(new win.MouseEvent("mousedown", { button: 0, bubbles: true, cancelable: true }));
+  const field = cell.querySelector("textarea.paperlive-cell-input");
+  field.value = "z";
+  field.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(view.state.doc.toString(), doc.replace("| x |", "| z |"));
+  assert.equal(undo(view), true);
+  assert.equal(view.state.doc.toString(), doc);
+  view.dispatch({ selection: { anchor: doc.indexOf("t>0") } });
+  assert.equal(view.dom.querySelectorAll("[data-paperlive-number]").length, 1);
+  assert.equal(view.dom.querySelector("[data-paperlive-number]").dataset.paperliveNumber, "2");
+  const position = doc.indexOf("wx+b");
+  view.dispatch({ selection: { anchor: position } });
+  const output = () => view.dom.querySelector('[data-paperlive-number="2"] mjx-container')?.textContent;
+  assert.equal(output(), "f(x)=wx+b");
+  assert.ok(view.contentDOM.textContent.includes("\\["));
+  view.dispatch({ changes: { from: position, to: position + 1, insert: "3" } });
+  assert.equal(output(), "f(x)=3x+b");
+  view.dispatch({ selection: { anchor: 0 } });
+  assert.equal(view.dom.querySelectorAll('[data-paperlive-number="2"]').length, 1);
+  assert.equal(view.contentDOM.textContent.includes("\\["), false);
 });
 
 test("quoted fences show literal code, never swallow another quote, and open on the clicked row", () => {

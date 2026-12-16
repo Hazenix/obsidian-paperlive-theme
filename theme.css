@@ -304,12 +304,9 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
   padding-top: var(--heading-spacing);
 }
 
-/* 空行本身占据段间距。保留光标落点，代码块、表格中的空行沿用原高度。 */
-.markdown-source-view.mod-cm6.is-live-preview .cm-line:has(> br:only-child):not(
-  .HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-quote,
-  .cm-table-widget *, .cm-callout *, .paperlive-gap
-) {
-  line-height: 0.8;
+/* 已打开的编辑器可能仍在使用旧插件的紧凑空行样式。让光标每次都移动完整一行。 */
+.markdown-source-view.mod-cm6.is-live-preview .cm-content > .cm-line.paperlive-gap {
+  line-height: inherit;
 }
 
 .markdown-rendered :is(ul, ol) > li {

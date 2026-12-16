@@ -20,6 +20,9 @@ const content = [
   "<blockquote><table><thead><tr><th>引用表头</th></tr></thead><tbody><tr><td>第一行<br>第二行</td></tr></tbody></table></blockquote>",
 ].join("");
 const editor = '<div class="markdown-source-view mod-cm6 is-live-preview"><div class="cm-s-obsidian">' +
+  '<div class="cm-content"><div class="cm-line text-row">正文</div><div class="cm-line plain-empty"><br></div>' +
+  '<div class="cm-line paperlive-gap cm-active"><br></div><div class="cm-line paperlive-gap"><br></div>' +
+  '<div class="paperlive-paragraph-break"></div></div>' +
   [1, 2, 3, 4, 5, 6].map(level =>
     '<div class="cm-line HyperMD-header HyperMD-header-' + level + '">Heading 标题</div>').join("") +
   '<div class="cm-line"><span class="cm-strong">重点</span><span class="cm-inline-code">variable</span></div>' +
@@ -78,6 +81,10 @@ for (const selector of ["p.body", "strong", "em", "p a", "blockquote", "blockquo
 }
 compare("strong", ".cm-strong");
 compare("p.body", "p.body", ["marginTop", "marginBottom"]);
+for (const row of [".text-row", ".plain-empty", ".paperlive-gap.cm-active", ".paperlive-gap:not(.cm-active)"]) {
+  compare("p.body", ".cm-content " + row, ["lineHeight"]);
+}
+assert.equal(actual(".paperlive-paragraph-break").height, reference("p.body").marginBottom);
 compare("blockquote", "blockquote", ["paddingLeft", "paddingRight", "borderLeftWidth", "borderLeftColor"]);
 compare("p a", "p a", ["paddingRight", "backgroundImage", "textDecorationLine"]);
 compare("p code", "p code", [...type, ...box, "borderTopWidth", "borderTopColor"]);

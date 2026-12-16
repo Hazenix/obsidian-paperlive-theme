@@ -1,5 +1,5 @@
 const { editorInfoField, editorLivePreviewField, finishRenderMath, loadMathJax, loadPrism, MarkdownRenderer, Plugin, renderMath } = require("obsidian");
-const { Prec, StateEffect, StateField } = require("@codemirror/state");
+const { MapMode, Prec, StateEffect, StateField } = require("@codemirror/state");
 const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
 
 const quotedListMarker = Decoration.mark({ class: "typora-quote-list-marker" });
@@ -671,13 +671,63 @@ class WidgetMathPreview {
   }
 }
 
-const listStart = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/;
 const headingStart = /^ {0,3}#{1,6}[ \t]+/;
-const gap = Decoration.line({ class: "paperlive-gap" });
-const listGap = Decoration.line({ class: "paperlive-gap paperlive-list-gap" });
-const tableGap = Decoration.line({ class: "paperlive-gap paperlive-table-gap" });
-const headingGap = Decoration.line({ class: "paperlive-gap paperlive-heading-gap" });
-const extraGap = Decoration.line({ class: "paperlive-gap paperlive-extra-gap" });
+const blankLine = Decoration.line({ class: "paperlive-gap" });
+const paragraphBoundary = Decoration.mark({});
+const softReturn = StateEffect.define();
+
+// 两个换行组成一个段落边界。中间行用块控件表示，方向键按可见文本行移动，保留原来的列。
+class ParagraphGap extends WidgetType {
+  toDOM(view) {
+    const gap = view.dom.ownerDocument.createElement("div");
+    gap.className = "paperlive-paragraph-break";
+    gap.setAttribute("aria-hidden", "true");
+    return gap;
+  }
+}
+const paragraphGap = Decoration.replace({ block: true, widget: new ParagraphGap() });
+
+// 连按两次 Shift+Enter 与按一次 Enter 的文件内容相同。仅在编辑期间记住软换行，不向笔记写隐藏字符。
+function mapSoftReturns(previous, transaction) {
+  const breaks = new Set();
+  for (const position of previous ?? []) {
+    const mapped = transaction.changes.mapPos(position, 1, MapMode.TrackAfter);
+    if (mapped !== null) breaks.add(mapped);
+  }
+  for (const effect of transaction.effects) if (effect.is(softReturn)) breaks.add(effect.value);
+  return breaks;
+}
+
+// 仅接管普通正文。列表续写、引用前缀、表格、缩进和其他块的快捷键交还给 Obsidian。
+function isBodyLine(line) {
+  if (!line) return true;
+  if (/^(?:\s|>|#{1,6}(?:\s|$)|[-+*](?:\s|$)|\d+[.)](?:\s|$)|\$\$|\\\[|\\\]|!\[|<|\[.+?\]:)/.test(line)) return false;
+  return !line.includes("|") && !/^(?:[-=_*]\s*){3,}$/.test(line);
+}
+
+function handleReturn(event, view, field) {
+  if (event.key !== "Enter" || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey ||
+      event.isComposing || event.keyCode === 229 || view.composing) return false;
+  const { state, contentDOM } = view;
+  const index = state.field(field, false)?.index;
+  if (!index || state.readOnly || !state.facet(EditorView.editable) || state.selection.ranges.length !== 1) return false;
+  const { from, to } = state.selection.main;
+  const line = state.doc.lineAt(from);
+  if (to > line.to || !index.body[line.number - 1]) return false;
+  if (event.target.closest(".cm-content") !== contentDOM || view.dom.closest(".cm-table-widget, .cm-embed-block, .callout") ||
+      contentDOM.ownerDocument.querySelector(".suggestion-container, .cm-tooltip-autocomplete")) return false;
+
+  const insert = event.shiftKey ? "\n" : "\n\n";
+  view.dispatch({
+    changes: { from, to, insert },
+    selection: { anchor: from + insert.length },
+    effects: event.shiftKey ? softReturn.of(from) : [],
+    scrollIntoView: true,
+    userEvent: "input",
+  });
+  return true;
+}
+
 const headingMarker = Decoration.replace({ reveal: "marker" });
 const imageLine = Decoration.line({ class: "paperlive-image-line" });
 const singleImage = /^(?:[ \t]*>[ \t]?)*[ \t]*!(?:\[\[[^\]]+\]\]|\[(?:\\.|[^\[\]\\]|\[[^\[\]]*\])*\]\((?:\\.|[^()\\]|\([^()]*\))+\))[ \t]*$/;
@@ -743,10 +793,12 @@ class MultilineImageWidget extends WidgetType {
 }
 
 // 在文档变化时建立一次索引。光标移动只需恢复选区内的源码，不重新扫描长笔记。
-function indexDocument(doc, plugin, notePath) {
+function indexDocument(doc, plugin, notePath, softReturns) {
   const decorations = [];
+  const boundaries = [];
   const text = doc.toString();
   const lines = text.split("\n");
+  const body = new Uint8Array(lines.length);
   const sections = codeSections(lines);
   const blocks = indexBlocks(lines, sections);
   const formulas = findMath(text, sections);
@@ -781,15 +833,17 @@ function indexDocument(doc, plugin, notePath) {
       start = math.to + 1;
       continue;
     }
+    body[index] = Number(isBodyLine(line));
     if (!line.trim() || /^(?:[ \t]*>)+[ \t]*$/.test(line)) {
-      const prev = (lines[index - 1] || "").replace(/^(?:[ \t]*>[ \t]?)+/, "");
-      const next = (lines[index + 1] || "").replace(/^(?:[ \t]*>[ \t]?)+/, "");
-      let space = gap;
-      if (!line.trim() && (/^\s*\|.*\|\s*$/.test(prev) || /^\s*\|.*\|\s*$/.test(next))) space = tableGap;
-      else if (listStart.test(prev) && (listStart.test(next) || !next.trim())) space = listGap;
-      else if (headingStart.test(prev) || headingStart.test(next)) space = headingGap;
-      else if (!prev.trim()) space = extraGap;
-      decorations.push(space.range(from));
+      if (!line && body[index - 1] && index + 1 < lines.length && isBodyLine(lines[index + 1]) &&
+          !softReturns.has(from - 1) && !softReturns.has(from)) {
+        // 每对换行只合并一次。其余空行可以正常输入，退格和左右键一次跨过完整的分隔符。
+        body[index] = 0;
+        boundaries.push(paragraphBoundary.range(from - 1, from + 1));
+        decorations.push(paragraphGap.range(from));
+      } else {
+        decorations.push(blankLine.range(from));
+      }
       continue;
     }
 
@@ -851,7 +905,7 @@ function indexDocument(doc, plugin, notePath) {
       }).range(formula.from, formula.to));
     }
   }
-  return Decoration.set(decorations, true);
+  return { decorations: Decoration.set(decorations, true), boundaries: Decoration.set(boundaries), body, softReturns };
 }
 
 function showSelection(index, selection) {
@@ -886,16 +940,16 @@ const editorFocus = StateEffect.define();
 
 function previewState(index, selection, focused) {
   // 切到另一个分栏后，Obsidian 仍保留旧选区。此时只收起预览源码，不调整光标或撤销栈。
-  return { index, focused, visible: focused ? showSelection(index, selection) : index };
+  return { index, focused, visible: focused ? showSelection(index.decorations, selection) : index.decorations };
 }
 
 module.exports = class QuoteListLivePreview extends Plugin {
   async onload() {
     await loadMathJax();
-    const build = (state, focused = true) => {
+    const build = (state, focused = true, softReturns = new Set()) => {
       if (!state.field(editorLivePreviewField, false)) return null;
       const info = editorInfoField && state.field(editorInfoField, false);
-      const index = indexDocument(state.doc, this, info?.file?.path);
+      const index = indexDocument(state.doc, this, info?.file?.path, softReturns);
       return previewState(index, state.selection, focused);
     };
     const field = StateField.define({
@@ -905,7 +959,9 @@ module.exports = class QuoteListLivePreview extends Plugin {
         const focus = transaction.effects.find(effect => effect.is(editorFocus));
         const focused = focus?.value ?? value?.focused ?? true;
         if (transaction.docChanged || transaction.reconfigured ||
-            Boolean(value) !== Boolean(state.field(editorLivePreviewField, false))) return build(state, focused);
+            Boolean(value) !== Boolean(state.field(editorLivePreviewField, false))) {
+          return build(state, focused, mapSoftReturns(value?.index.softReturns, transaction));
+        }
         if (!value || (!transaction.selection && !focus)) return value;
         return previewState(value.index, state.selection, focused);
       },
@@ -914,6 +970,10 @@ module.exports = class QuoteListLivePreview extends Plugin {
     this.registerEditorExtension([
       ViewPlugin.fromClass(WidgetMathPreview),
       field,
+      EditorView.atomicRanges.of(view => view.state.field(field, false)?.index.boundaries ?? Decoration.none),
+      Prec.highest(EditorView.domEventHandlers({
+        keydown: (event, view) => handleReturn(event, view, field),
+      })),
       EditorView.focusChangeEffect?.of((state, focused) =>
         state.field(field, false) ? editorFocus.of(focused) : null) ?? [],
     ]);
