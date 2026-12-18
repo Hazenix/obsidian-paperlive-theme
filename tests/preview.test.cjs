@@ -80,6 +80,55 @@ if (localNotes?.length) test("existing notes keep a caret stop between separator
   t.diagnostic(localNotes.length + " notes, " + separators + " separators");
 });
 
+if (localNotes?.length) test("existing underlines match inline Markdown without changing the source", async t => {
+  const win = document.defaultView;
+  win.requestAnimationFrame = callback => setImmediate(callback);
+  win.cancelAnimationFrame = clearImmediate;
+  let checked = 0;
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8");
+    const samples = [...text.matchAll(/<u>([^<>\n]+)<\/u>/gi)]
+      .map(match => match[1]).filter(value => /[*`]/.test(value) && !/[\[\]$]|:\/\/|^\s*(?:`{3,}|~{3,})/.test(value));
+    if (!samples.length) continue;
+    const root = document.body.appendChild(document.createElement("div"));
+    const state = editor(text);
+    const view = { dom: root, contentDOM: root, state };
+    const preview = plugin.extension[0].create(view);
+    try {
+      const line = root.appendChild(document.createElement("div"));
+      const embed = line.appendChild(document.createElement("span"));
+      embed.className = "cm-html-embed";
+      for (const value of samples) {
+        const underline = embed.appendChild(document.createElement("u"));
+        underline.textContent = value;
+      }
+      await new Promise(resolve => setImmediate(() => setImmediate(resolve)));
+      for (const [index, underline] of [...embed.children].entries()) {
+        const expected = document.createElement("span");
+        expected.innerHTML = markdown.renderInline(samples[index]);
+        assert.ok(underline.textContent === expected.textContent, "Raw inline delimiters still visible");
+        assert.ok(underline.innerHTML === expected.innerHTML, "Inline formatting differs");
+        checked++;
+      }
+      // 从源码切回预览时，编辑器可能一次换掉整行。代码示例里的字面量须原样保留。
+      const replacement = document.createElement("div");
+      const html = replacement.appendChild(embed.cloneNode(false));
+      const visible = html.appendChild(document.createElement("u"));
+      const literal = html.appendChild(document.createElement("code")).appendChild(document.createElement("u"));
+      visible.textContent = literal.textContent = samples[0];
+      line.replaceWith(replacement);
+      await new Promise(resolve => setImmediate(() => setImmediate(resolve)));
+      assert.ok(visible.innerHTML === markdown.renderInline(samples[0]), "Formatting lost after line replacement");
+      assert.ok(literal.textContent === samples[0]);
+      assert.ok(state.doc.toString() === text.replace(/\r\n?/g, "\n"));
+    } finally {
+      preview.destroy();
+      root.remove();
+    }
+  }
+  t.diagnostic(checked + " underlines checked");
+});
+
 // 用挂载的编辑器验证实际的键盘事件、段间距与撤销，不在测试里模拟换行实现。
 function mountEditor(t, doc, preview = true) {
   const { history } = require("@codemirror/commands");

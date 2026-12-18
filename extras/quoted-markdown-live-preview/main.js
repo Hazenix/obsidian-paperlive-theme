@@ -603,15 +603,34 @@ async function renderFormulas(element, source, blocks = []) {
   if (replacements.length) await finishRenderMath();
 }
 
-// Obsidian 的表格单独渲染每个单元格，外层编辑器的 Decoration 无法进入其中。
-// 只处理非编辑状态的内容；拖拽手柄、按钮与单元格里的 CodeMirror 由 Obsidian 管理。
-class WidgetMathPreview {
-  constructor(view) {
+// 实时阅览把 <u> 内的 Markdown 当成普通文本。仅在原生 HTML 预览里补上
+// 行内排版。用原生解析器识别转义和嵌套，不解析链接、嵌入或额外的 HTML。
+async function renderUnderline(underline, plugin, view) {
+  const text = underline.textContent;
+  if (!/[*_`]|~~|==/.test(text) || /[<>\[\]$\r\n]|:\/\/|^\s*(?:`{3,}|~{3,})/.test(text)) return;
+  const output = underline.ownerDocument.createElement("div");
+  await MarkdownRenderer.renderMarkdown(text, output, "", plugin);
+  const paragraph = output.querySelector("p:only-child");
+  if (!paragraph?.childElementCount || paragraph.querySelector(":not(strong, em, code, del, s, mark)")) return;
+  // 渲染期间可能已滚出视口、点入源码或修改了内容。
+  if (!view.contentDOM.contains(underline) || underline.childElementCount ||
+      underline.textContent !== text || !view.state.field(editorLivePreviewField, false)) return;
+  underline.replaceChildren(...paragraph.childNodes);
+  view.requestMeasure?.();
+}
+
+// 表格、提示块和行内 HTML 都是独立控件，外层编辑器的 Decoration 无法进入其中。
+class WidgetPreview {
+  constructor(view, plugin) {
     this.view = view;
+    this.plugin = plugin;
+    this.underlines = new WeakSet();
     this.win = view.dom.ownerDocument.defaultView;
     this.observer = new this.win.MutationObserver(records => {
-      if (records.some(record => record.target.closest?.(".cm-table-widget, .callout") ||
-          [...record.addedNodes].some(node => node.matches?.(".cm-table-widget, .cm-callout, .callout")))) this.schedule();
+      if (records.some(record => record.target.closest?.(".cm-table-widget, .callout, .cm-html-embed") ||
+          [...record.addedNodes].some(node =>
+            node.matches?.(".cm-table-widget, .cm-callout, .callout, .cm-html-embed") ||
+            node.querySelector?.(".cm-html-embed u")))) this.schedule();
     });
     this.observer.observe(view.contentDOM, { childList: true, subtree: true });
     this.schedule();
@@ -628,6 +647,15 @@ class WidgetMathPreview {
       this.frame = null;
       const { view } = this;
       if (!view.state.field(editorLivePreviewField, false)) return;
+      for (const underline of view.contentDOM.querySelectorAll(".cm-html-embed u")) {
+        // 同一控件可以反复进入编辑态。只缓存本次的文本节点，不缓存整条下划线。
+        const source = underline.firstChild;
+        if (!source || underline.childElementCount || this.underlines.has(source) ||
+            underline.closest("pre, code, .cm-html-embed [contenteditable=true]")) continue;
+        this.underlines.add(source);
+        void renderUnderline(underline, this.plugin, view)
+          .catch(error => console.warn("Paperlive: underline preview failed", error));
+      }
       for (const callout of view.contentDOM.querySelectorAll(".callout")) {
         if (callout.querySelector(".cm-editor, .paperlive-math") || !/[([]/.test(callout.textContent)) continue;
         const doc = view.state.doc;
@@ -1032,7 +1060,7 @@ module.exports = class QuoteListLivePreview extends Plugin {
       provide: field => Prec.highest(EditorView.decorations.from(field, value => value?.visible ?? Decoration.none)),
     });
     this.registerEditorExtension([
-      ViewPlugin.fromClass(WidgetMathPreview),
+      ViewPlugin.define(view => new WidgetPreview(view, this)),
       field,
       EditorView.atomicRanges.of(view => view.state.field(field, false)?.index.boundaries ?? Decoration.none),
       Prec.highest(EditorView.domEventHandlers({
