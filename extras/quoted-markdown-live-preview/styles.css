@@ -33,10 +33,10 @@
   font-size: var(--h2-size);
   line-height: var(--h2-line-height);
 }
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-3 { font-size: var(--h3-size); }
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-4 { font-size: var(--h4-size); }
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-5 { font-size: var(--h5-size); }
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-6 { font-size: var(--h6-size); }
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-3 { font-size: var(--h3-size); line-height: var(--h3-line-height); }
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-4 { font-size: var(--h4-size); line-height: var(--h4-line-height); }
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-5 { font-size: var(--h5-size); line-height: var(--h5-line-height); }
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-6 { font-size: var(--h6-size); line-height: var(--h6-line-height); }
 
 .markdown-source-view.mod-cm6.is-live-preview :is(.typora-quote-table, .paperlive-quoted-formula, .paperlive-quote-code) {
   display: block;
@@ -90,6 +90,11 @@
   padding-top: var(--heading-spacing);
 }
 
+/* CM6 的 break-spaces 会把渲染器留在 </table> 后的换行也算成一行。 */
+.markdown-source-view.mod-cm6.is-live-preview .typora-quote-table {
+  white-space: normal;
+}
+
 .markdown-source-view.mod-cm6.is-live-preview .typora-quote-table table,
 .markdown-source-view.mod-cm6.is-live-preview .paperlive-quote-code pre {
   margin: 0;
@@ -134,8 +139,29 @@
 }
 
 /* Markdown 段落分隔符没有光标落点，间距和阅读视图一致。 */
-.markdown-source-view.mod-cm6.is-live-preview .paperlive-paragraph-break {
+.markdown-source-view.mod-cm6.is-live-preview :is(.paperlive-paragraph-break, .paperlive-block-space) {
   height: var(--p-spacing, 0.8em);
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-space-quoted {
+  border-inline-start: var(--blockquote-border-thickness, 4px) solid var(--blockquote-border-color);
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-space-heading {
+  height: var(--font-text-size);
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-space-list {
+  height: var(--paperlive-item-spacing, 0.5rem);
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-space-table {
+  height: var(--paperlive-table-spacing, 1.125em);
+}
+
+/* 普通表格上下已经各有一段拖拽区。引用表格没有原生拖拽区。 */
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-space-table:not(.paperlive-space-quoted) {
+  height: max(0px, calc(var(--paperlive-table-spacing, 1.125em) - var(--size-4-4, 16px)));
 }
 
 .paperlive-local-image {

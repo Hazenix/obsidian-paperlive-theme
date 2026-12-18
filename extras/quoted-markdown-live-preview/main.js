@@ -685,7 +685,56 @@ class ParagraphGap extends WidgetType {
     return gap;
   }
 }
-const paragraphGap = Decoration.replace({ block: true, widget: new ParagraphGap() });
+const paragraphGap = Decoration.replace({ block: true, widget: new ParagraphGap(), paragraphGap: true });
+
+// 块与块之间的空行不是正文中的双换行。尤其不能用 atomicRanges 把表格边界、
+// 引用前缀和正文一起删除。方向键可跨过控件，直接定位到这行则还原完整编辑行。
+class BlockSpace extends WidgetType {
+  constructor(kind, quoted) {
+    super();
+    this.className = "paperlive-block-space paperlive-space-" + kind + (quoted ? " paperlive-space-quoted" : "");
+  }
+
+  eq(other) { return other.className === this.className; }
+
+  toDOM(view) {
+    const space = view.dom.ownerDocument.createElement("div");
+    space.className = this.className;
+    space.setAttribute("aria-hidden", "true");
+    return space;
+  }
+}
+
+const listItem = /^\s*(?:[-*+]|\d+[.)])\s+/;
+const tableRow = /^\s*\|.*\|\s*$/;
+const quoteMarker = /^ {0,3}>[ \t]?/;
+const blockSpaces = new Map();
+function blockSpace(lines, index, inCallout) {
+  let before = lines[index - 1];
+  let after = lines[index + 1];
+  if (before == null || after == null) return null;
+  const line = lines[index];
+  const quoted = quoteMarker.test(line);
+  if (quoted) {
+    if (inCallout || line.trim() !== ">" || !quoteMarker.test(before) || !quoteMarker.test(after)) return null;
+    before = before.replace(quoteMarker, "");
+    after = after.replace(quoteMarker, "");
+    if (!before.trim() || !after.trim() || quoteMarker.test(before) || quoteMarker.test(after)) return null;
+  } else if (line || (!before.trim() && !after.trim())) {
+    return null;
+  }
+  let kind = "paragraph";
+  if (tableRow.test(before) || tableRow.test(after)) kind = "table";
+  else if (headingStart.test(before) || headingStart.test(after)) kind = "heading";
+  else if (listItem.test(before) && listItem.test(after)) kind = "list";
+  else if (!quoted && ![before, after].some(text =>
+    listItem.test(text) || quoteMarker.test(text) || /^(?:\\\[|\\\]|\$\$|!\[)/.test(text))) return null;
+  const key = (quoted ? "quote-" : "") + kind;
+  if (!blockSpaces.has(key)) {
+    blockSpaces.set(key, Decoration.replace({ block: true, widget: new BlockSpace(kind, quoted), reveal: "spacing" }));
+  }
+  return blockSpaces.get(key);
+}
 
 // 连按两次 Shift+Enter 与按一次 Enter 的文件内容相同。仅在编辑期间记住软换行，不向笔记写隐藏字符。
 function mapSoftReturns(previous, transaction) {
@@ -803,11 +852,15 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   const blocks = indexBlocks(lines, sections);
   const formulas = findMath(text, sections);
   let formulaIndex = 0;
+  let inCallout = false;
+  let lastSeparator = -2;
   let start = 0;
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
     const from = start;
     start += line.length + 1;
+    if (!quoteMarker.test(line)) inCallout = false;
+    else if (/^ {0,3}>\s*\[![^\]]+\]/.test(line)) inCallout = true;
     const section = sections.get(index);
     if (section) {
       if (section.preview) {
@@ -835,14 +888,22 @@ function indexDocument(doc, plugin, notePath, softReturns) {
     }
     body[index] = Number(isBodyLine(line));
     if (!line.trim() || /^(?:[ \t]*>)+[ \t]*$/.test(line)) {
-      if (!line && body[index - 1] && index + 1 < lines.length && isBodyLine(lines[index + 1]) &&
-          !softReturns.has(from - 1) && !softReturns.has(from)) {
+      const soft = softReturns.has(from - 1) || softReturns.has(from);
+      // 连续空行里，块间距和段间距共用同一个限制。每两个间距之间必须留一行给光标。
+      const canSpace = !soft && index > lastSeparator + 1;
+      if (!line && body[index - 1] && index + 1 < lines.length && isBodyLine(lines[index + 1]) && canSpace) {
         // 每对换行只合并一次。其余空行可以正常输入，退格和左右键一次跨过完整的分隔符。
         body[index] = 0;
         boundaries.push(paragraphBoundary.range(from - 1, from + 1));
         decorations.push(paragraphGap.range(from));
+        lastSeparator = index;
       } else {
         decorations.push(blankLine.range(from));
+        const space = canSpace && blockSpace(lines, index, inCallout);
+        if (space) {
+          decorations.push(space.range(from, from + line.length));
+          lastSeparator = index;
+        }
       }
       continue;
     }
@@ -927,6 +988,9 @@ function showSelection(index, selection) {
     filter(from, to, decoration) {
       const { reveal } = decoration.spec;
       if (!reveal) return true;
+      if (reveal === "spacing") {
+        return !selection.ranges.some(range => range.empty && range.head >= from && range.head <= to);
+      }
       return !selection.ranges.some(range => {
         if (decoration.spec.block) return range.from <= to && range.to >= from;
         if (reveal === "marker") return range.from < to && range.to >= from;

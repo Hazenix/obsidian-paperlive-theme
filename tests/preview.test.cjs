@@ -50,6 +50,36 @@ function widgets(state, type = "math") {
   return found;
 }
 
+// 只读本机已有笔记。在内存中移动光标，不把正文、路径或附件写入测试结果。
+const localNotes = process.env.PAPERLIVE_NOTES?.split(require("node:path").delimiter).filter(Boolean);
+if (localNotes?.length) test("existing notes keep a caret stop between separators", t => {
+  let separators = 0;
+  for (const path of localNotes) {
+    const state = editor(readFileSync(path, "utf8"));
+    const positions = [];
+    const [decorations] = state.facet(EditorView.decorations);
+    let previous = -1;
+    decorations.between(0, state.doc.length, (from, to, value) => {
+      if (value.spec.reveal !== "spacing" && !value.spec.paragraphGap) return;
+      const line = state.doc.lineAt(from);
+      assert.ok(line.number > previous + 1, "Adjacent separators at line " + line.number);
+      assert.ok(from === line.from && to === line.to && /^\s*>?\s*$/.test(line.text));
+      previous = line.number;
+      separators++;
+      if (value.spec.reveal === "spacing") positions.push(from);
+    });
+    let active = state;
+    for (const anchor of positions) {
+      active = active.update({ selection: { anchor } }).state;
+      active.facet(EditorView.decorations)[0].between(anchor, anchor, (from, to, value) => {
+        assert.notEqual(value.spec.reveal, "spacing");
+      });
+    }
+    assert.ok(active.doc === state.doc);
+  }
+  t.diagnostic(localNotes.length + " notes, " + separators + " separators");
+});
+
 // 用挂载的编辑器验证实际的键盘事件、段间距与撤销，不在测试里模拟换行实现。
 function mountEditor(t, doc, preview = true) {
   const { history } = require("@codemirror/commands");
@@ -141,12 +171,22 @@ test("consecutive soft returns remain separate editable lines as text is inserte
 });
 
 test("blank rows beside lists, quotes and tables stay editable as the caret moves", t => {
+  const { undo } = require("@codemirror/commands");
   const doc = ["- 甲", "", "- 乙", "", "> 引用", "", "| 标题 |", "| --- |", "| 内容 |", "", "正文"].join("\n");
   const view = mountEditor(t, doc);
   for (const number of [2, 4, 6, 10, 11]) {
-    view.dispatch({ selection: { anchor: view.state.doc.line(number).from } });
-    assert.equal(view.contentDOM.querySelectorAll(".cm-line.paperlive-gap").length, 4);
+    const anchor = view.state.doc.line(number).from;
+    view.dispatch({ selection: { anchor } });
+    const editable = view.contentDOM.querySelectorAll(".cm-line.paperlive-gap");
+    assert.equal(editable.length, number === 11 ? 0 : 1);
+    assert.equal(view.contentDOM.querySelectorAll(".paperlive-block-space").length + editable.length, 4);
     assert.equal(view.contentDOM.querySelectorAll(".paperlive-paragraph-break").length, 0);
+    if (number !== 11) {
+      assert.equal(view.posAtDOM(editable[0]), anchor);
+      view.dispatch(view.state.replaceSelection("甲"));
+      assert.equal(view.state.doc.line(number).text, "甲");
+      assert.ok(undo(view));
+    }
     assert.equal(view.state.doc.toString(), doc);
   }
 });

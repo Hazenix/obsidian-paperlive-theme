@@ -36,7 +36,15 @@ Standalone images are centered. For multiline image descriptions the plugin reso
 
 From the repository root with Node.js 24, run `npm ci --prefix tests` and `npm test --prefix tests`. The suite uses CodeMirror and Markdown-it with a simulated Obsidian host and MathJax. Check the real fonts, TeX rendering and interactions in [preview.md](../../preview.md).
 
-使用 Node.js 24 在仓库根目录运行 `npm ci --prefix tests` 和 `npm test --prefix tests`。测试使用真实 CodeMirror 和 Markdown-it，模拟 Obsidian 宿主与 MathJax。用 [preview.md](../../preview.md) 在应用内核对字体、公式和编辑操作。
+使用 Node.js 24 在仓库根目录运行 `npm ci --prefix tests` 和 `npm test --prefix tests`。测试使用真实 CodeMirror 和 Markdown-it，模拟 Obsidian 宿主与 MathJax。
+
+To check existing notes, set `PAPERLIVE_NOTES` to absolute file paths separated by the system path delimiter. The check reads files locally and moves the selection in memory. Check wrapping and spacing in both editors at the same font size and text width.
+
+也可以用已有笔记检查连续空行。测试只读本机文件，在内存中移动光标，检查每两处段间留白之间是否保留可编辑行。macOS 和 Linux 用 `:` 分隔多个绝对路径，Windows 用 `;`。实际排版需在两个应用中打开同一份原文，保持字号和正文宽度一致。
+
+```sh
+PAPERLIVE_NOTES="/path/to/first.md:/path/to/second.md" npm test --prefix tests
+```
 
 For an optional local comparison on macOS, pass Obsidian's extracted `app.css` and the Typora `TypeMark/style` directory to the command below. The stylesheets stay on your machine.
 
