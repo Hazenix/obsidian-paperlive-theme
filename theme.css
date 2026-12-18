@@ -551,18 +551,39 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
   text-align: center;
 }
 
-/* 引用中的图片与 > 标记共用一行。给标记预留位置，图片在剩余宽度内按原尺寸缩放。 */
+/* 引用行有悬挂缩进。整行居中会让编辑器把标记前的空白也计入缩进，
+   重新打开笔记时图片会缩到半宽。只在引用的内容区里居中图片。 */
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-image-line.HyperMD-quote:not(.cm-active) {
+  text-align: start;
+}
+
 .markdown-source-view.mod-cm6.is-live-preview .paperlive-image-line.HyperMD-quote:not(.cm-active) .image-embed {
-  max-width: calc(100% - 15px - var(--blockquote-border-thickness));
+  display: inline-block;
+  width: 100%;
 }
 
 .markdown-source-view.mod-cm6.is-live-preview .paperlive-image-line.HyperMD-quote:not(.cm-active) .image-wrapper {
+  display: block;
+  width: fit-content;
   max-width: 100%;
+  margin-inline: auto;
 }
 
-.markdown-source-view.mod-cm6.is-live-preview .paperlive-image-line.HyperMD-quote .image-wrapper img:not([width]) {
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-image-line.HyperMD-quote:not(.cm-active) .image-wrapper img:not([width], [height]) {
+  display: block;
   width: auto;
   height: auto;
+}
+
+/* Typora 给独占段落的图片左右分别留 2px、4px 的透明边，包含在可用宽度内。
+   指定尺寸的嵌入、行内图标和编辑器定位用的空白图保持原大小。 */
+.markdown-source-view.mod-cm6.is-live-preview .cm-content > .image-embed > .image-wrapper > img:not([width], [height]),
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-image-line:not(.cm-active) .image-wrapper > img:not([width], [height]),
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-local-image > img:not([width], [height]),
+.markdown-rendered :is(img.paperlive-standalone-image, .paperlive-standalone-image img):not([width], [height]) {
+  box-sizing: border-box;
+  border-left: 2px solid transparent;
+  border-right: 4px solid transparent;
 }
 
 /* Obsidian 的 callout 继续使用各自的图标、折叠状态与配色。 */
