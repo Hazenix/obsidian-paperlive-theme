@@ -1369,6 +1369,15 @@ class WidgetPreview {
   }
 
   update(update) {
+    if (update.docChanged && !this.view.dom.closest(".cm-table-widget, .cm-embed-block, .callout")) {
+      const field = this.plugin.previewField;
+      const previous = update.startState.field(field, false)?.index;
+      const current = update.state.field(field, false)?.index;
+      if (current?.notePath && (current.ambiguous.length ||
+          (previous?.notePath === current.notePath && previous.ambiguous.length))) {
+        this.plugin.lineBreaks.remember(current, this.win);
+      }
+    }
     if (update.docChanged || update.viewportChanged || update.geometryChanged || update.focusChanged ||
         update.startState.field(editorLivePreviewField, false) !==
         update.state.field(editorLivePreviewField, false)) this.schedule();
@@ -1432,6 +1441,7 @@ class WidgetPreview {
   destroy() {
     this.observer.disconnect();
     if (this.frame) this.win.cancelAnimationFrame(this.frame);
+    this.plugin.lineBreaks.flush();
   }
 }
 
@@ -1524,7 +1534,7 @@ function blockSpace(lines, index, { inCallout, lists, besideListTable, outerList
   return blockSpaces.get(key);
 }
 
-// 连按两次 Shift+Enter 与按一次 Enter 的文件内容相同。仅在编辑期间记住软换行，不向笔记写隐藏字符。
+// 连按两次 Shift+Enter 与按一次 Enter 的文件内容相同，不向笔记写隐藏字符。
 function mapSoftReturns(previous, transaction) {
   const breaks = new Set();
   for (const position of previous ?? []) {
@@ -1550,6 +1560,71 @@ function restoreSoftReturns(transaction, field) {
     }
   }
   return effects;
+}
+
+// 只比较本库内的路径和文本是否仍匹配，不把路径或笔记内容存入缓存。
+function layoutFingerprint(text) {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  return text.length + "-" + (hash >>> 0);
+}
+
+const breakCacheKey = "paperlive:soft-returns:1";
+const maxCachedFiles = 64;
+const maxCachedBreaks = 512;
+
+class SoftReturnCache {
+  constructor(app) {
+    this.app = app;
+    this.entries = new Map();
+    try {
+      const saved = app?.loadLocalStorage?.(breakCacheKey);
+      if (!Array.isArray(saved)) return;
+      for (const entry of saved.slice(-maxCachedFiles)) {
+        if (!Array.isArray(entry) || entry.length !== 3) continue;
+        const [key, signature, positions] = entry;
+        if (typeof key === "string" && /^\d+-\d+$/.test(key) &&
+            typeof signature === "string" && /^\d+-\d+$/.test(signature) &&
+            Array.isArray(positions) && positions.length <= maxCachedBreaks &&
+            positions.every(pos => Number.isSafeInteger(pos) && pos >= 0)) {
+          this.entries.set(key, { signature, positions });
+        }
+      }
+    } catch {
+      // 无法访问本机存储时，仍可在当前会话中换行、撤销和重做。
+      this.app = null;
+    }
+  }
+
+  restore(path, doc) {
+    const entry = path && this.entries.get(layoutFingerprint(path));
+    if (!entry || entry.signature !== layoutFingerprint(doc.toString())) return new Set();
+    return new Set(entry.positions.filter(pos => pos < doc.length && doc.lineAt(pos).to === pos));
+  }
+
+  remember(index, win) {
+    const key = layoutFingerprint(index.notePath);
+    this.entries.delete(key);
+    if (index.ambiguous.length && index.ambiguous.length <= maxCachedBreaks) {
+      this.entries.set(key, { signature: index.breakSignature, positions: index.ambiguous });
+      if (this.entries.size > maxCachedFiles) this.entries.delete(this.entries.keys().next().value);
+    }
+    if (!this.app?.saveLocalStorage) return;
+    if (this.timer) this.timer.win.clearTimeout(this.timer.id);
+    this.timer = { win, id: win.setTimeout(() => this.flush(), 500) };
+  }
+
+  flush() {
+    if (!this.timer) return;
+    this.timer.win.clearTimeout(this.timer.id);
+    this.timer = null;
+    try {
+      this.app?.saveLocalStorage?.(breakCacheKey, Array.from(this.entries,
+        ([key, entry]) => [key, entry.signature, entry.positions]));
+    } catch {
+      this.app = null;
+    }
+  }
 }
 
 const leadingUnderline = /^<u>[^<>]+<\/u>/i;
@@ -1805,6 +1880,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   const quotedText = new Uint32Array(lines.length);
   const linkLines = new Set();
   const spacing = new Set();
+  const ambiguous = new Set();
   const headers = new Map();
   const fences = new Map();
   // 只索引插件折叠的两个边界。块内方向键、普通围栏和提示块仍交给编辑器。
@@ -1898,7 +1974,12 @@ function indexDocument(doc, plugin, notePath, softReturns) {
       if (isBodyLine(paragraph)) quotedText[index] = quote[0].length;
     }
     if (!line.trim() || /^(?:[ \t]*>)+[ \t]*$/.test(line)) {
-      const soft = softReturns.has(from - 1) || softReturns.has(from + line.length);
+      const beforeSoft = softReturns.has(from - 1);
+      const afterSoft = softReturns.has(from + line.length);
+      const soft = beforeSoft || afterSoft;
+      // 单独的换行已经能由 Markdown 表示。只记住与空行相邻、重开时会混淆的换行符。
+      if (beforeSoft) ambiguous.add(from - 1);
+      if (afterSoft) ambiguous.add(from + line.length);
       // 连续空行里，块间距和段间距共用同一个限制。每两个间距之间必须留一行给光标。
       const canSpace = !soft && index > lastSeparator + 1;
       if (!line && body[index - 1] && index + 1 < lines.length && isBodyLine(lines[index + 1]) && canSpace) {
@@ -2027,6 +2108,8 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   return {
     decorations: Decoration.set(decorations, true), boundaries: Decoration.set(boundaries),
     outer: Decoration.set(outer, true), body, quotedText, linkLines, softReturns, fences, spacing, headers,
+    notePath, ambiguous: [...ambiguous],
+    breakSignature: notePath && ambiguous.size ? layoutFingerprint(text) : null,
   };
 }
 
@@ -2103,11 +2186,14 @@ function previewState(index, selection, focused, extra = []) {
 module.exports = class QuoteListLivePreview extends Plugin {
   async onload() {
     await loadMathJax();
+    const lineBreaks = new SoftReturnCache(this.app);
+    this.lineBreaks = lineBreaks;
     const verticalMoves = new WeakSet();
-    const build = (state, focused = true, softReturns = new Set()) => {
+    const pathOf = state => editorInfoField && state.field(editorInfoField, false)?.file?.path;
+    const build = (state, focused = true, softReturns) => {
       if (!state.field(editorLivePreviewField, false)) return null;
-      const info = editorInfoField && state.field(editorInfoField, false);
-      const index = indexDocument(state.doc, this, info?.file?.path, softReturns);
+      const path = pathOf(state);
+      const index = indexDocument(state.doc, this, path, softReturns ?? lineBreaks.restore(path, state.doc));
       return previewState(index, state.selection, focused);
     };
     const field = StateField.define({
@@ -2116,6 +2202,13 @@ module.exports = class QuoteListLivePreview extends Plugin {
         const state = transaction.state;
         const focus = transaction.effects.find(effect => effect.is(editorFocus));
         const focused = focus?.value ?? value?.focused ?? true;
+        // 同一编辑器可复用到另一篇笔记，也可能先创建空文档再载入全文。
+        if ((value && value.index.notePath !== pathOf(state)) ||
+            (!value && state.field(editorLivePreviewField, false)) ||
+            (transaction.docChanged && !transaction.startState.doc.length &&
+              !transaction.effects.some(effect => effect.is(softReturn)))) {
+          return build(state, focused);
+        }
         if (transaction.docChanged || transaction.reconfigured ||
             Boolean(value) !== Boolean(state.field(editorLivePreviewField, false))) {
           return build(state, focused, mapSoftReturns(value?.index.softReturns, transaction));

@@ -45,9 +45,11 @@ Use ↑ or ↓ to enter a standalone equation or quoted code block. The caret sk
 
 列表里的续段与列表项使用相同的段间距。列表内的引用框上下各留 1rem，框内段落之间留 0.5rem。配合新版主题使用时，每一级的列表正文、续段和引用框都按 30px 缩进。
 
-Two consecutive Shift+Enter presses keep the middle line editable, including after undo and redo. Markdown stores the same two line breaks as a paragraph break, so reopening the file can restore paragraph spacing.
+Two consecutive Shift+Enter presses keep the middle line editable, including after undo and redo. To keep these breaks when you reopen a note, the plugin remembers ambiguous line breaks in Obsidian's vault-local storage. Only numeric offsets and fingerprints of the path and content are cached. No markers are added to Markdown.
 
-连续按两次 Shift+Enter 后，光标可以停在中间的空行。撤销、重做或删除后再撤销，都会恢复原来的落点。插件不写入隐藏字符，两次换行在 Markdown 中和分段相同，重新打开笔记后可能按段落显示。
+连续按两次 Shift+Enter 后，光标可以停在中间的空行。撤销、重做或删除后再撤销，都会恢复原来的落点。原文件在本机重新打开时，路径和正文都匹配才会恢复这些换行。
+
+两次软换行和一次分段可能生成完全相同的 Markdown。插件仅在 Obsidian 当前库的本机存储中记住可能混淆的换行位置、路径和内容的校验值，不保存正文或明文路径，也不在笔记里添加隐藏字符。最多记住最近 64 篇，每篇最多 512 个换行位置。跨设备、文件改名、超出缓存范围或本机缓存不可用时，重新打开按 Markdown 本身排版。
 
 Click a formula to edit TeX. Tables in quotes and deeply indented list items support cell editing. Shift+Enter inserts a line break in the cell. Enter or blur commits the change, Tab and Shift+Tab move between cells, and Escape cancels. Arrow keys navigate across cell boundaries and follow wrapped lines. Use Cmd/Ctrl+Enter to insert a row below, or Tab in the last cell to append a row. Option/Alt-click opens the table source. Normal tables keep Obsidian's native editor.
 

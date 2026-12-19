@@ -149,7 +149,7 @@ if (localNotes?.length) test("existing underlines match inline Markdown without 
 });
 
 // 用挂载的编辑器验证实际的键盘事件、段间距与撤销，不在测试里模拟换行实现。
-function mountEditor(t, doc, preview = true) {
+function mountEditor(t, doc, preview = true, extension = plugin.extension, file = []) {
   const { history } = require("@codemirror/commands");
   const win = document.defaultView;
   // jsdom 不做布局。CodeMirror 的异步测量需要 Range API，实际折行和像素位置在浏览器中检查。
@@ -161,7 +161,7 @@ function mountEditor(t, doc, preview = true) {
   Object.assign(global, { window: win, document, Window: win.Window, MutationObserver: win.MutationObserver });
   const parent = document.body.appendChild(document.createElement("div"));
   parent.className = "markdown-source-view mod-cm6 is-live-preview";
-  const view = new EditorView({ parent, doc, extensions: [history(), preview ? live : [], plugin.extension] });
+  const view = new EditorView({ parent, doc, extensions: [history(), preview ? live : [], extension, file] });
   t.after(() => {
     view.destroy();
     parent.remove();
@@ -276,6 +276,68 @@ if (localNotes?.length) test("undo and redo preserve soft line stops in existing
     assert.ok(pressReturn(view));
     assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, 2);
     assert.equal(view.contentDOM.querySelectorAll(".paperlive-paragraph-break, .paperlive-block-space").length, 1);
+  });
+});
+
+if (localNotes?.length) test("reopening a note preserves ambiguous soft returns only for the original file and content", async t => {
+  const examples = new Map();
+  for (const path of localNotes) {
+    for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+      const match = /^(> )?(?=\p{Script=Han}{6})/u.exec(line);
+      if (match && !line.includes("|")) examples.set(match[1] ? "quote" : "body", line);
+      if (examples.size === 2) break;
+    }
+    if (examples.size === 2) break;
+  }
+  if (!examples.size) return t.skip("No plain paragraphs found");
+  for (const [kind, source] of examples) await t.test(kind, async t => {
+    const storage = new Map();
+    async function open(doc, path = "first.md", available = true) {
+      const instance = new pluginModule.exports();
+      instance.app = {
+        loadLocalStorage: key => available ? structuredClone(storage.get(key)) : null,
+        saveLocalStorage(key, value) {
+          if (!available) throw new Error("Storage unavailable");
+          storage.set(key, structuredClone(value));
+        },
+      };
+      await instance.onload();
+      const view = mountEditor(t, doc, true, instance.extension, fileInfo.init(() => ({ file: { path } })));
+      return view;
+    }
+    const count = view => view.contentDOM.querySelectorAll(".cm-line").length;
+    const view = await open(source);
+    const anchor = (kind === "quote" ? 2 : 0) + 3;
+    view.dispatch({ selection: { anchor } });
+    assert.ok(pressReturn(view, { shiftKey: true }) && pressReturn(view, { shiftKey: true }));
+    assert.equal(count(view), 3);
+    const written = view.state.doc.toString();
+    const prefix = kind === "quote" ? "> " : "";
+    assert.ok(written === source.slice(0, anchor) + ("\n" + prefix).repeat(2) + source.slice(anchor));
+    view.destroy();
+    assert.equal(count(await open(written)), 3);
+    assert.equal(count(await open(written, "second.md")), 2);
+    // 外部编辑保留长度和换行位置，但替换原文后不能套用旧记录。
+    const changed = written.slice(0, anchor) + written.slice(anchor, -2) + written.slice(-2).split("").reverse().join("");
+    if (changed !== written) assert.equal(count(await open(changed)), 2);
+    const serialized = JSON.stringify([...storage]);
+    assert.ok(!serialized.includes("first.md") && !serialized.includes(source.slice(prefix.length, anchor)));
+    const deferred = await open("");
+    deferred.dispatch({ changes: { from: 0, insert: written } });
+    assert.equal(count(deferred), 3);
+    deferred.destroy();
+    const offline = await open(source, "first.md", false);
+    offline.dispatch({ selection: { anchor } });
+    assert.ok(pressReturn(offline, { shiftKey: true }) && pressReturn(offline, { shiftKey: true }));
+    assert.equal(count(offline), 3);
+    assert.doesNotThrow(() => offline.destroy());
+    // 同一位置删除软换行，再用普通回车分段，原来的缓存不能复活。
+    const back = await open(written);
+    back.dispatch({ changes: { from: anchor, to: anchor + written.length - source.length }, selection: { anchor } });
+    assert.ok(pressReturn(back));
+    const paragraph = back.state.doc.toString();
+    back.destroy();
+    assert.equal(count(await open(paragraph)), 2);
   });
 });
 
