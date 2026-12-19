@@ -3,9 +3,10 @@ const { MapMode, Prec, StateEffect, StateField } = require("@codemirror/state");
 const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
 
 const quotedListMarker = Decoration.mark({ class: "typora-quote-list-marker" });
-const quotedListLine = Decoration.line({ class: "paperlive-quote-item" });
+const quotedNumber = Decoration.mark({ class: "paperlive-quote-number" });
 const quotedListIndent = Decoration.mark({ class: "paperlive-quote-indent" });
-const quotedListPattern = /^(?:[ \t]{0,3}>[ \t]*)+[ \t]*[-+*](?=[ \t]|$)/;
+const quotedListPattern = /^( *)([-+*]|\d{1,9}[.)])( +|$)/;
+const nestedQuotePrefix = Decoration.mark({ class: "paperlive-quote-prefix" });
 const quotedHeadingPattern = /^(?:[ \t]{0,3}>[ \t]*)+([#]{1,6})(?=[ \t])/;
 const quotedTableLinePattern = /^([ \t]{0,3}(?:>[ \t]*)+)(\|.*\|)[ \t]*$/;
 const tableSeparatorPattern = /^\|(?:[ \t]*:?-{3,}:?[ \t]*\|)+$/;
@@ -719,16 +720,21 @@ const paragraphGap = Decoration.replace({ block: true, widget: new ParagraphGap(
 
 // 跨块的空行只提供显示间距，不把表格、列表等边界并入退格范围。
 class BlockSpace extends WidgetType {
-  constructor(kind, quoted) {
+  constructor(kind, depth) {
     super();
-    this.className = "paperlive-block-space paperlive-space-" + kind + (quoted ? " paperlive-space-quoted" : "");
+    this.depth = depth;
+    this.className = "paperlive-block-space paperlive-space-" + kind + (depth ? " paperlive-space-quoted" : "");
   }
 
-  eq(other) { return other.className === this.className; }
+  eq(other) { return other.className === this.className && other.depth === this.depth; }
 
   toDOM(view) {
     const space = view.dom.ownerDocument.createElement("div");
     space.className = this.className;
+    if (this.depth > 1) {
+      space.classList.add("paperlive-nested-quote");
+      space.style.setProperty("--paperlive-quote-depth", String(this.depth));
+    }
     space.setAttribute("aria-hidden", "true");
     return space;
   }
@@ -736,22 +742,25 @@ class BlockSpace extends WidgetType {
 
 const listItem = /^\s*(?:[-*+]|\d+[.)])\s+/;
 const tableRow = /^\s*\|.*\|\s*$/;
-const quoteMarker = /^ {0,3}>[ \t]?/;
+const quoteMarker = /^(?: {0,3}>[ \t]?)+/;
+function quoteDepth(line) {
+  const marker = quoteMarker.exec(line);
+  return marker ? marker[0].split(">").length - 1 : 0;
+}
 const blockSpaces = new Map();
 function blockSpace(lines, index, inCallout) {
   let before = lines[index - 1];
   let after = lines[index + 1];
   if (before == null || after == null) return null;
   const line = lines[index];
-  const quoted = quoteMarker.test(line);
-  if (quoted) {
-    if (inCallout || line.trim() !== ">" || !quoteMarker.test(before) || !quoteMarker.test(after)) return null;
+  const depth = quoteDepth(line);
+  if (depth) {
+    if (inCallout || line.replace(quoteMarker, "").trim() ||
+        quoteDepth(before) < depth || quoteDepth(after) < depth) return null;
     before = before.replace(quoteMarker, "");
     after = after.replace(quoteMarker, "");
-    // 新段暂时只有引用前缀。保留左右段距，光标所在的空段仍有完整行高。
-    if (quoteMarker.test(before) || quoteMarker.test(after)) return null;
     // 在段首回车时，先遇到空的可编辑段「> 」，再遇到分隔行「>」。
-    if (line.endsWith(" ") && /^ {0,3}>$/.test(lines[index + 1])) return null;
+    if (line.endsWith(" ") && !after && lines[index + 1].endsWith(">")) return null;
   } else if (line || (!before.trim() && !after.trim())) {
     return null;
   }
@@ -759,11 +768,11 @@ function blockSpace(lines, index, inCallout) {
   if (tableRow.test(before) || tableRow.test(after)) kind = "table";
   else if (headingStart.test(before) || headingStart.test(after)) kind = "heading";
   else if (listItem.test(before) && listItem.test(after)) kind = "list";
-  else if (!quoted && ![before, after].some(text =>
+  else if (!depth && ![before, after].some(text =>
     listItem.test(text) || quoteMarker.test(text) || /^(?:\\\[|\\\]|\$\$|!\[)/.test(text))) return null;
-  const key = (quoted ? "quote-" : "") + kind;
+  const key = depth + "-" + kind;
   if (!blockSpaces.has(key)) {
-    blockSpaces.set(key, Decoration.replace({ block: true, widget: new BlockSpace(kind, quoted), reveal: "spacing" }));
+    blockSpaces.set(key, Decoration.replace({ block: true, widget: new BlockSpace(kind, depth), reveal: "spacing" }));
   }
   return blockSpaces.get(key);
 }
@@ -897,6 +906,47 @@ class MultilineImageWidget extends WidgetType {
   }
 }
 
+// 子项从父项正文所在的列开始。一个多余空格未必表示嵌套，编号和圆点所需的列数也不同。
+function quotedItem(content, columns) {
+  if (!content.trim()) return null;
+  if (/^(?: *[-*_]){3,} *$/.test(content)) {
+    columns.length = 0;
+    return null;
+  }
+  const indent = content.match(/^ */)[0].length;
+  while (columns.length && indent < columns[columns.length - 1]) columns.pop();
+  const parent = columns[columns.length - 1] ?? 0;
+  if (indent - parent > 3) return null;
+  const match = quotedListPattern.exec(content);
+  if (match) {
+    const width = match[0].length;
+    columns.push(width + (match[3] ? 0 : 1));
+    return { level: columns.length, width, marker: match[2].length > 1 ? quotedNumber : quotedListMarker };
+  }
+  return parent ? { level: columns.length, width: parent, marker: quotedListIndent } : null;
+}
+
+function decorateQuote(decorations, from, prefix, depth, item) {
+  if (!item && depth === 1) return;
+  const classes = [];
+  const styles = [];
+  const start = from + prefix.length;
+  if (depth > 1) {
+    classes.push("paperlive-nested-quote");
+    styles.push("--paperlive-quote-depth:" + depth);
+    decorations.push(nestedQuotePrefix.range(from, start));
+  }
+  if (item) {
+    classes.push("paperlive-quote-item", "paperlive-quote-level-" + Math.min(item.level, 3));
+    if (item.marker === quotedListIndent) classes.push("paperlive-quote-continuation");
+    styles.push("--paperlive-list-depth:" + item.level);
+    decorations.push(item.marker.range(start, start + item.width));
+  }
+  decorations.push(Decoration.line({
+    class: classes.join(" "), attributes: { style: styles.join(";") },
+  }).range(from));
+}
+
 // 在文档变化时建立一次索引。光标移动只需恢复选区内的源码，不重新扫描长笔记。
 function indexDocument(doc, plugin, notePath, softReturns) {
   const decorations = [];
@@ -904,14 +954,15 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   const text = doc.toString();
   const lines = text.split("\n");
   const body = new Uint8Array(lines.length);
-  const quotedText = new Uint8Array(lines.length);
+  const quotedText = new Uint32Array(lines.length);
   const linkLines = new Set();
   const sections = codeSections(lines);
   const blocks = indexBlocks(lines, sections);
   const formulas = findMath(text, sections);
   let formulaIndex = 0;
-  let inCallout = false;
-  let inQuotedList = false;
+  let calloutDepth = 0;
+  const listColumns = [];
+  let previousDepth = 0;
   let lastSeparator = -2;
   let start = 0;
   for (let index = 0; index < lines.length; index++) {
@@ -919,13 +970,17 @@ function indexDocument(doc, plugin, notePath, softReturns) {
     const from = start;
     start += line.length + 1;
     const quote = quoteMarker.exec(line);
-    if (!quote) inCallout = false;
-    else if (/^ {0,3}>\s*\[![^\]]+\]/.test(line)) inCallout = true;
+    const depth = quote ? quote[0].split(">").length - 1 : 0;
+    // 嵌套提示块结束后，外层引用仍然可以分段。
+    if (depth < calloutDepth) calloutDepth = 0;
+    if (depth && !calloutDepth && /^\s*\[![^\]]+\]/.test(line.slice(quote[0].length))) calloutDepth = depth;
+    const inCallout = calloutDepth !== 0;
     const content = quote && !inCallout ? line.slice(quote[0].length) : "";
-    if (!content.trim() || quoteMarker.test(content)) inQuotedList = false;
-    else if (listItem.test(content)) inQuotedList = true;
+    if (depth !== previousDepth || inCallout) listColumns.length = 0;
+    previousDepth = depth;
     const section = sections.get(index);
     if (section) {
+      listColumns.length = 0;
       if (section.preview) {
         decorations.push(Decoration.replace({
           block: true,
@@ -939,6 +994,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
     }
     const math = blocks.get(index);
     if (math) {
+      listColumns.length = 0;
       decorations.push(Decoration.replace({
         block: true,
         inclusive: true,
@@ -950,7 +1006,8 @@ function indexDocument(doc, plugin, notePath, softReturns) {
       continue;
     }
     body[index] = Number(isBodyLine(line));
-    if (quote && !inCallout && !inQuotedList) {
+    const item = quote && !inCallout ? quotedItem(content, listColumns) : null;
+    if (quote && !inCallout && !item) {
       // 兼容 >正文 和 >  正文。更多缩进可能是代码或列表续行。
       const paragraph = content.replace(/^ /, "");
       if (isBodyLine(paragraph)) quotedText[index] = quote[0].length;
@@ -979,12 +1036,17 @@ function indexDocument(doc, plugin, notePath, softReturns) {
     // 只跨过同层普通引用之间的换行和标记。向左、向右和退格都一步到达相邻正文，
     // 保留额外的空格，不跨进列表、表格、提示块或更深一层引用。
     if (quotedText[index]) {
-      const previous = lastSeparator === index - 1 && quotedText[index - 1] ? index - 2 : index - 1;
-      if (quotedText[previous] && lines[previous].indexOf(">") === line.indexOf(">")) {
+      const gap = lastSeparator === index - 1 && quotedText[index - 1];
+      const previous = gap ? index - 2 : index - 1;
+      if (quotedText[previous] && quoteDepth(lines[previous]) === depth &&
+          (!gap || quoteDepth(lines[index - 1]) === depth) && lines[previous].indexOf(">") === line.indexOf(">")) {
         const end = previous === index - 1 ? from - 1 : from - 2 - lines[index - 1].length;
         boundaries.push(textBoundary(lines[previous].slice(quotedText[previous]), content, end, from + quotedText[index]));
       }
-      if (!content.trim()) continue;
+      if (!content.trim()) {
+        decorateQuote(decorations, from, quote[0], depth, null);
+        continue;
+      }
     } else if (body[index - 1] && line.startsWith("<u>") && lines[index - 1].endsWith("</u>")) {
       boundaries.push(textBoundary(lines[index - 1], line, from - 1, from));
     }
@@ -1034,16 +1096,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
       }
     }
 
-    const match = quotedListPattern.exec(line);
-    if (match) {
-      const markerFrom = from + match[0].length - 1;
-      const simple = !inCallout && /^> [-+*] \S/.test(line);
-      if (simple) decorations.push(quotedListLine.range(from));
-      decorations.push(quotedListMarker.range(markerFrom, markerFrom + (simple ? 2 : 1)));
-    } else if (inQuotedList && /^>   \S/.test(line) && !heading) {
-      decorations.push(quotedListLine.range(from));
-      decorations.push(quotedListIndent.range(from + 2, from + 4));
-    }
+    if (quote && !inCallout) decorateQuote(decorations, from, quote[0], depth, item);
     while (formulaIndex < formulas.length && formulas[formulaIndex].from < start) {
       const formula = formulas[formulaIndex++];
       if (formula.from < from) continue;

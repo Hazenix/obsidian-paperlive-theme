@@ -9,7 +9,7 @@
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote .typora-quote-list-marker::after {
   content: "";
   position: absolute;
-  inset-inline-start: 0.7em;
+  inset-inline-end: 12px;
   top: 50%;
   transform: translateY(-50%);
   width: 0.38em;
@@ -19,17 +19,71 @@
   pointer-events: none;
 }
 
-/* 引用竖线和左内边距占 19px，列表再缩进 30px。覆盖编辑器按原始 > 前缀计算的行内缩进。 */
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-quote-item:not(.HyperMD-list-line) {
-  --paperlive-quote-indent: calc(var(--blockquote-border-thickness, 4px) + 15px + 30px);
+/* 引用竖线和左内边距占 19px，每层列表再缩进 30px。让折行与正文首字对齐。 */
+.markdown-source-view.mod-cm6.is-live-preview :is(.paperlive-nested-quote, .paperlive-quote-item) {
+  --paperlive-quote-unit: calc(var(--blockquote-border-thickness, 4px) + 15px);
+  --paperlive-bars: calc(var(--paperlive-quote-depth, 1) * var(--paperlive-quote-unit));
+  --paperlive-marker-width: calc(var(--paperlive-list-depth, 0) * 30px);
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote:is(.paperlive-quote-item, .paperlive-nested-quote):not(.HyperMD-list-line) {
+  --paperlive-quote-indent: calc(var(--paperlive-bars) + var(--paperlive-marker-width));
   padding-inline-start: var(--paperlive-quote-indent) !important;
   text-indent: calc(-1 * var(--paperlive-quote-indent)) !important;
 }
 
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-quote-item :is(.typora-quote-list-marker, .paperlive-quote-indent) {
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-quote-item :is(.typora-quote-list-marker, .paperlive-quote-indent, .paperlive-quote-number) {
   display: inline-block;
-  width: 30px;
+  box-sizing: border-box;
+  width: var(--paperlive-marker-width);
   text-indent: 0;
+  white-space: nowrap;
+  text-align: end;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-quote-number {
+  padding-inline-end: 0.25em;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-quote-item + .paperlive-quote-item:not(.paperlive-quote-continuation) {
+  padding-top: var(--paperlive-item-spacing, 0.5rem);
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-quote-level-2 .typora-quote-list-marker::after {
+  box-sizing: border-box;
+  background-color: transparent;
+  border: 1px solid var(--blockquote-color, var(--text-muted));
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-quote-level-3 .typora-quote-list-marker::after {
+  border-radius: 0;
+}
+
+/* 多个 > 可能被编辑器拆成不同数量的 span。只在行上计算一次宽度，保留整行的光标高度。 */
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-nested-quote:not(.HyperMD-list-line) {
+  text-indent: calc(-1 * var(--paperlive-marker-width)) !important;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-nested-quote :is(.cm-formatting-quote, .paperlive-quote-prefix, .cm-blockquote-border) {
+  display: inline-block;
+  min-width: 0;
+  width: 0;
+  white-space: nowrap;
+  text-indent: 0;
+  color: transparent;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-nested-quote .cm-blockquote-border::before {
+  display: none;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-nested-quote::before,
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-space-quoted.paperlive-nested-quote {
+  border-inline-start: none;
+  width: var(--paperlive-bars);
+  background: repeating-linear-gradient(to right,
+    var(--blockquote-border-color) 0 var(--blockquote-border-thickness, 4px),
+    transparent var(--blockquote-border-thickness, 4px) var(--paperlive-quote-unit));
 }
 
 /* Live Preview does not parse headings or tables inside blockquotes; keep the source editable. */

@@ -10,8 +10,8 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | --- | --- |
 | 正文中按 Enter | 另起一段，写入两个换行符，上下键直接跨过段间留白 |
 | 正文中按 Shift+Enter | 在段内换行，写入一个换行符，保持正常行高 |
-| 单层引用的正文中按 Enter | 在引用内另起一段，中间自动留一行 `>` |
-| 单层引用的正文中按 Shift+Enter | 直接续写下一行，自动保留 `> ` 前缀 |
+| 引用的正文中按 Enter | 在同层引用内另起一段，分隔行保留对应数量的 `>` |
+| 引用的正文中按 Shift+Enter | 直接续写下一行，自动保留原有引用前缀 |
 | 普通引用的下一行开头按退格 | 合并两行，同时移除多余的引用标记 |
 | 按上下键经过 Markdown 链接 | 保持网址和文件路径收起，避免临时折行。点击链接文字或用左右键进入编辑 |
 | 点击 `\(…\)` 或 `\[…\]` 公式 | 编辑该处 TeX，移开光标后恢复排版 |
@@ -24,11 +24,11 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | Esc | 取消当前格的修改 |
 | Option / Alt + 单击引用表格 | 展开整张表的 Markdown，可调整列对齐或增减行列 |
 
-In Live Preview, Enter starts a paragraph and Shift+Enter adds a single line break. Both keys continue plain text in single-level blockquotes. Backspace at the start of the next quoted line joins the text in one step. On an empty quoted line, Enter uses Obsidian's built-in behavior.
+In Live Preview, Enter starts a paragraph and Shift+Enter adds a single line break. Both keys preserve the current quote depth. Backspace joins consecutive lines at the same depth in one step. On an empty quoted line, Enter uses Obsidian's built-in behavior.
 
 Moving up or down across a Markdown link keeps its destination folded. Click the label or move horizontally to edit the link.
 
-正文换行只在实时阅览中生效。空引用行上的 Enter、输入法选字、列表续写、嵌套引用、提示块、代码块和普通表格沿用 Obsidian 的按键行为。引用中的长列表项折行时，后续文字与首行正文对齐。
+正文换行只在实时阅览中生效。空引用行上的 Enter、输入法选字、列表续写、提示块、代码块和普通表格沿用 Obsidian 的按键行为。引用中的编号列表和无序列表按层级缩进，长列表项折行时，后续文字与首行正文对齐。
 
 Two soft breaks can look like a paragraph break in saved Markdown. The editor remembers them during editing without adding hidden characters. Reopening the file can restore paragraph spacing.
 

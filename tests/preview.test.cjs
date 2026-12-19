@@ -63,7 +63,15 @@ if (localNotes?.length) test("existing notes keep a caret stop between separator
       if (value.spec.reveal !== "spacing" && !value.spec.paragraphGap) return;
       const line = state.doc.lineAt(from);
       assert.ok(line.number > previous + 1, "Adjacent separators at line " + line.number);
-      assert.ok(from === line.from && to === line.to && /^\s*>?\s*$/.test(line.text));
+      assert.ok(from === line.from && to === line.to && /^(?: {0,3}>[ \t]?)*[ \t]*$/.test(line.text));
+      const depth = line.text.split(">").length - 1;
+      if (depth > 1) {
+        assert.equal(value.spec.widget.depth, depth);
+        for (const neighbor of [line.number - 1, line.number + 1]) {
+          const prefix = state.doc.line(neighbor).text.match(/^[ >\t]*/)[0];
+          assert.ok(prefix.split(">").length - 1 >= depth);
+        }
+      }
       previous = line.number;
       separators++;
       if (value.spec.reveal === "spacing") positions.push(from);
@@ -209,6 +217,64 @@ if (localNotes?.length) test("existing quotes split, rejoin and keep structural 
     assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, 4);
     assert.equal(view.contentDOM.querySelectorAll(".paperlive-space-quoted").length, 0);
   });
+});
+
+if (localNotes?.length) test("quoted lists follow the nesting parsed from existing Markdown", t => {
+  let items = 0, ordered = 0, children = 0;
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8");
+    // 仅取笔记中连续的原始列表行。用独立的 Markdown 解析器核对实际层级。
+    for (const block of text.matchAll(/(?:^> +(?:[-+*]|\d+[.)]) +\S[^\n]*(?:\n|$)){2,}/gm)) {
+      const state = editor(block[0]);
+      const [decorations] = state.facet(EditorView.decorations);
+      const levels = [];
+      for (const token of markdown.parse(block[0], {})) {
+        if (token.type === "ordered_list_open" || token.type === "bullet_list_open") levels.push(token.type);
+        if (token.type === "ordered_list_close" || token.type === "bullet_list_close") levels.pop();
+        if (token.type !== "list_item_open") continue;
+        const line = state.doc.line(token.map[0] + 1);
+        const classes = new Set();
+        decorations.between(line.from, line.to, (from, to, value) => {
+          for (const name of value.spec.class?.split(" ") ?? []) classes.add(name);
+        });
+        const numbered = levels.at(-1) === "ordered_list_open";
+        assert.ok(classes.has("paperlive-quote-level-" + Math.min(levels.length, 3)));
+        assert.ok(classes.has(numbered ? "paperlive-quote-number" : "typora-quote-list-marker"));
+        if (numbered) ordered++;
+        if (levels.length > 1) children++;
+        items++;
+      }
+      assert.ok(state.doc.toString() === block[0]);
+    }
+  }
+  t.diagnostic(items + " quoted items, " + ordered + " ordered, " + children + " nested");
+});
+
+if (localNotes?.length) test("Enter keeps the original quote depth and never joins different levels", t => {
+  const { deleteCharBackward } = require("@codemirror/commands");
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8");
+    const match = /^> [^>\n]+?\n> *\n(> > )\p{Script=Han}{2}[^\n|]+$/mu.exec(text);
+    if (!match) continue;
+    const view = mountEditor(t, match[0]);
+    const line = view.state.doc.line(3);
+    const start = line.from + match[1].length;
+    for (const getRanges of view.state.facet(EditorView.atomicRanges)) {
+      getRanges(view).between(start, start, from => assert.ok(from >= line.from));
+    }
+    const anchor = start + 1;
+    for (const shiftKey of [false, true]) {
+      view.dispatch({ selection: { anchor } });
+      assert.ok(pressReturn(view, { shiftKey }));
+      const insert = (shiftKey ? "" : "\n" + match[1].trimEnd()) + "\n" + match[1];
+      assert.ok(view.state.doc.toString() === match[0].slice(0, anchor) + insert + match[0].slice(anchor));
+      assert.equal(view.contentDOM.querySelectorAll(".paperlive-space-quoted.paperlive-nested-quote").length, shiftKey ? 0 : 1);
+      assert.ok(deleteCharBackward(view));
+      assert.ok(view.state.doc.toString() === match[0]);
+    }
+    return;
+  }
+  t.skip("No nested quote paragraph found");
 });
 
 if (localNotes?.length) test("vertical navigation keeps existing link targets collapsed until editing", async t => {
