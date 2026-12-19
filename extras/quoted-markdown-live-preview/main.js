@@ -1559,7 +1559,45 @@ function spaceDecoration(kind, depth, lists) {
   return blockSpaces.get(key);
 }
 
-function blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists }) {
+function startsBlock(text) {
+  return headingStart.test(text) || listItem.test(text) || quoteMarker.test(text);
+}
+
+// 标题、列表、引用和相邻正文间的两个空行只产生一次间距。
+// 在一串空行中，右侧块取最后一对，左侧块只在空行数为偶数时取第一对。
+// 中间仍给每个完整空段留一个光标落点，文末的空行也不收起。
+function pairedBlockSpace(lines, index, nextFrom, softReturns) {
+  const before = lines[index - 1];
+  const after = lines[index + 2];
+  const residualSpaces = lines[index] !== "";
+  if (!residualSpaces) {
+    if (headingStart.test(after)) return "heading";
+    if ((listItem.test(after) || quoteMarker.test(after)) && isBodyLine(before)) return "paragraph";
+    if (!startsBlock(before)) return null;
+  } else if (!/^ {1,3}$/.test(lines[index]) || !before || !isBodyLine(before)) {
+    // 粘贴的 Markdown 可能在正文间的分隔行残留空格。缩进代码保留原样。
+    return null;
+  }
+  // 段首 Shift+Enter 新增的空行属于正文。不能让它改变原有分隔行的配对，
+  // 否则间距会突然多出一行，光标也会跟着跳两行。
+  let end = index + 2;
+  let offset = nextFrom + 1;
+  while (lines[end] === "" && !softReturns.has(offset)) {
+    end++;
+    offset++;
+  }
+  if ((end - index) % 2 || end >= lines.length) return null;
+  if (headingStart.test(before)) return "heading";
+  return isBodyLine(lines[end]) ? "paragraph" : null;
+}
+
+// 连字符紧跟正文可能是 Setext 标题的下划线。文件开头的 YAML 结束标记也不是分隔线。
+function isDivider(lines, index, frontmatterEnd) {
+  return index > 0 && index !== frontmatterEnd && /^ {0,3}(?:-{3,}|\*{3,}|_{3,})[ \t]*$/.test(lines[index]) &&
+    !lines[index - 1].trim();
+}
+
+function blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists, frontmatterEnd }) {
   let before = lines[index - 1];
   let after = lines[index + 1];
   if (before == null || after == null) return null;
@@ -1578,12 +1616,18 @@ function blockSpace(lines, index, { inCallout, lists, besideListTable, outerList
     after = after.replace(quoteMarker, "");
     // 在段首回车时，先遇到空的可编辑段「> 」，再遇到分隔行「>」。
     if (line.endsWith(" ") && !after && lines[index + 1].endsWith(">")) return null;
-  } else if ((line && !besideListTable && !inList) || (!before.trim() && !after.trim())) {
-    return null;
+  } else {
+    if (!before.trim() && !after.trim()) return null;
+    if (line && !besideListTable && !inList) {
+      if (!/^ {1,3}$/.test(line) || !before.trim() || !after.trim()) return null;
+      if (!startsBlock(before) && !startsBlock(after)) return null;
+    }
   }
   let kind = "paragraph";
   if (besideListTable) kind = "list-table";
   else if (tableRow.test(before) || tableRow.test(after)) kind = "table";
+  else if (!depth && !inList && (isDivider(lines, index - 1, frontmatterEnd) ||
+    isDivider(lines, index + 1, frontmatterEnd))) kind = "rule";
   else if (headingStart.test(before) || headingStart.test(after)) kind = "heading";
   else if (inList) {
     // 列表中引用框的外边距是 1rem，框内段落与列表续段都是 0.5rem。
@@ -1787,9 +1831,9 @@ function handleReturn(event, view, field) {
     // 若从前往后直接配对，上一行的光标落点会被吞掉，退格也只会删掉一个换行。
     effects.push(softReturn.of(line.from - 1));
   }
-  // 原本紧接着标题时，末尾的换行属于标题前的单换行。不要把用户新建的空段一起收起。
+  // 原本紧接着另一块时，末尾的换行属于下一块。不要把用户新建的空段一起收起。
   if (!event.shiftKey && !prefix && to === line.to && line.number < state.doc.lines &&
-      headingStart.test(state.doc.line(line.number + 1).text)) {
+      startsBlock(state.doc.line(line.number + 1).text)) {
     effects.push(softReturn.of(from + insert.length));
   }
   view.dispatch({
@@ -2039,6 +2083,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
     fences.set(block.lastIndex + 1, { step: -1, prefix });
   }
   const sections = codeSections(lines);
+  const frontmatterEnd = sections.get(0)?.lastIndex;
   const blocks = indexBlocks(lines, sections);
   const formulas = findMath(text, sections);
   let formulaIndex = 0;
@@ -2144,12 +2189,12 @@ function indexDocument(doc, plugin, notePath, softReturns) {
       if (afterSoft) ambiguous.add(from + line.length);
       // 连续空行里，块间距和段间距共用同一个限制。每两个间距之间必须留一行给光标。
       const canSpace = !soft && index > lastSeparator + 1;
-      // Typora 把标题前剩下的一至两个空行排成同一段间距。只合并最后一对，
-      // 让前面的完整空段保持可见。选中任一空行时，showSelection 会展开整个间距。
-      if (canSpace && index > 0 && index + 2 < lines.length && !line && lines[index + 1] === "" &&
-          headingStart.test(lines[index + 2]) && !softReturns.has(from + 1)) {
-        decorations.push(blankLine.range(from), blankLine.range(from + 1));
-        decorations.push(spaceDecoration("heading", 0, 0).range(from, from + 1));
+      // 只有原文中的空行可合并。选中任一空行时，showSelection 会展开整个间距。
+      const pair = canSpace && index > 0 && index + 2 < lines.length && !quote && lines[index + 1] === "" &&
+        !softReturns.has(start) && pairedBlockSpace(lines, index, start, softReturns);
+      if (pair) {
+        decorations.push(blankLine.range(from), blankLine.range(start));
+        decorations.push(spaceDecoration(pair, 0, 0).range(from, start));
         spacing.add(index + 1);
         spacing.add(index + 2);
         body[index + 1] = 1;
@@ -2170,8 +2215,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         // 列表的段落分隔行可能只含制表符，表格上下另有独立间距。
         nextListTable = canSpace && !line.trim() ? listTableAt(index + 1) : null;
         const besideListTable = !line.trim() && (nextListTable !== null || afterListTable === index);
-        const space = canSpace && (!line || quote || outerLists.length || besideListTable) &&
-          blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists });
+        const space = canSpace && blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists, frontmatterEnd });
         if (space) {
           decorations.push(space.range(from, from + line.length));
           spacing.add(index + 1);

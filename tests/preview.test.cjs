@@ -67,9 +67,24 @@ if (localNotes?.length) test("existing notes keep a caret stop between separator
       assert.ok(from === line.from && to === end.to);
       if (end.number !== line.number) {
         assert.equal(end.number, line.number + 1);
-        assert.equal(line.length + end.length, 0);
-        assert.equal(value.spec.widget.className, "paperlive-block-space paperlive-space-heading");
-        assert.ok(/^ {0,3}#{1,6}[ \t]/.test(state.doc.line(end.number + 1).text));
+        assert.match(line.text, /^ {0,3}$/);
+        assert.equal(end.length, 0);
+        const before = state.doc.line(line.number - 1).text;
+        const after = state.doc.line(end.number + 1).text;
+        const heading = /^ {0,3}#{1,6}[ \t]/;
+        if (line.length) {
+          assert.equal(value.spec.widget.className, "paperlive-block-space paperlive-space-paragraph");
+          assert.ok(before.trim());
+          let next = end.number + 1;
+          while (next <= state.doc.lines && !state.doc.line(next).length) next++;
+          assert.ok(next <= state.doc.lines && state.doc.line(next).text.trim());
+          assert.ok(!heading.test(before) && !heading.test(after));
+        } else if (heading.test(before) || heading.test(after)) {
+          assert.equal(value.spec.widget.className, "paperlive-block-space paperlive-space-heading");
+        } else {
+          assert.equal(value.spec.widget.className, "paperlive-block-space paperlive-space-paragraph");
+          assert.ok([before, after].some(text => /^\s*(?:>|(?:[-+*]|\d+[.)])\s)/.test(text)));
+        }
         positions.push(to);
       }
       const inList = value.spec.widget.lists > 0;
@@ -322,6 +337,75 @@ if (localNotes?.length) test("existing heading gaps collapse without swallowing 
       view.dispatch({ selection: { anchor: head } });
       assert.ok(deleteCharBackward(view));
       assert.ok(view.state.doc.toString() === text);
+    }
+  });
+});
+
+if (localNotes?.length) test("blank lines after headings and beside lists, quotes and rules use their block's spacing", async t => {
+  const { deleteCharBackward, undo, redo } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    const lines = readFileSync(path, "utf8").split(/\r?\n/);
+    const blocks = markdown.parse(lines.join("\n"), {}).filter(token => token.map && token.level === 0);
+    for (const [i, token] of blocks.entries()) {
+      const start = token.map[0];
+      if (token.type === "hr" && token.markup === "---" && lines[start - 1] === "" && lines[start + 1] === "" &&
+          /^\p{Script=Han}/u.test(lines[start - 2]) && lines[start + 2]?.trim()) {
+        samples.set("rule", lines.slice(start - 2, start + 3).join("\n"));
+      }
+      if (i === 0) continue;
+      const before = blocks[i - 1].type;
+      const pair = before + "/" + token.type;
+      if (lines[start - 1] !== "" || !lines[start - 3]?.trim()) continue;
+      if (pair === "paragraph_open/paragraph_open") {
+        if (!/^ {1,3}$/.test(lines[start - 2]) || !/^\p{Script=Han}/u.test(lines[start - 3])) continue;
+      } else if (lines[start - 2] !== "" || !["heading_open/paragraph_open", "heading_open/bullet_list_open",
+        "paragraph_open/bullet_list_open", "bullet_list_open/paragraph_open", "blockquote_open/paragraph_open"].includes(pair)) continue;
+      const first = lines[start - 3], last = lines[start];
+      if (before === "heading_open" && !/^#{1,6} /.test(first)) continue;
+      if (before === "bullet_list_open" && !/^[-*+] /.test(first)) continue;
+      if (before === "blockquote_open" && !/^> /.test(first)) continue;
+      if (token.type === "bullet_list_open" && !/^[-*+] /.test(last)) continue;
+      if (token.type === "paragraph_open" && !/^\p{Script=Han}/u.test(last)) continue;
+      if (!samples.has(pair)) samples.set(pair, lines.slice(start - 3, start + 1).join("\n"));
+    }
+  }
+  if (!samples.size) return t.skip("No matching adjacent blocks");
+  for (const [kind, text] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, text);
+    const spaces = () => view.contentDOM.querySelectorAll(".paperlive-block-space");
+    const move = anchor => view.dispatch({ selection: { anchor } });
+    const rule = kind === "rule";
+    assert.equal(spaces().length, rule ? 2 : 1);
+    assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, rule ? 3 : 2);
+    const gap = rule ? "rule" : kind.startsWith("heading") ? "heading" : "paragraph";
+    for (const el of spaces()) assert.ok(el.classList.contains("paperlive-space-" + gap));
+    for (const n of rule ? [2, 4] : [2, 3]) {
+      const pos = view.state.doc.line(n).from;
+      move(pos);
+      assert.ok([...view.contentDOM.querySelectorAll(".paperlive-gap")].some(line => view.posAtDOM(line) === pos));
+    }
+    move(text.length);
+    assert.equal(spaces().length, rule ? 2 : 1);
+    assert.ok(view.state.doc.toString() === text);
+    if (kind.endsWith("/paragraph_open")) {
+      const start = view.state.doc.line(4).from;
+      for (const shiftKey of [true, false]) {
+        move(start);
+        assert.ok(pressReturn(view, { shiftKey }));
+        const head = view.state.selection.main.head;
+        move(0);
+        const rows = [...view.contentDOM.querySelectorAll(".cm-line")];
+        assert.equal(rows.length, 3);
+        assert.equal(view.posAtDOM(rows[1]), start);
+        assert.equal(view.posAtDOM(rows[2]), head);
+        assert.ok(undo(view));
+        assert.ok(view.state.doc.toString() === text);
+        assert.ok(redo(view));
+        move(head);
+        assert.ok(deleteCharBackward(view));
+        assert.ok(view.state.doc.toString() === text);
+      }
     }
   });
 });

@@ -65,9 +65,11 @@ Use ↑ or ↓ to enter a standalone equation or quoted code block. The caret sk
 
 Two consecutive Shift+Enter presses keep the middle line editable, including after undo and redo. To keep these breaks when you reopen a note, the plugin remembers ambiguous line breaks in Obsidian's vault-local storage. Only numeric offsets and fingerprints of the path and content are cached. No markers are added to Markdown.
 
-Before an ATX heading, one or two blank lines in existing Markdown form one heading gap. Moving the caret into the gap reveals the original lines. Explicit soft breaks stay editable.
+One or two blank lines between a heading and ordinary text form one heading gap. The same rule applies where a list or blockquote meets a paragraph. Explicit soft breaks keep their own caret stops. A horizontal rule keeps its editable line, with its height accounted for in the surrounding space.
 
-已有笔记中，井号标题前的一行或两行空白显示为同一段标题间距。用左右键移入间距时，原来的空行会展开。更长的留白仍保留完整的空段。
+井号标题与正文之间的一行或两行空白显示为同一段标题间距。列表、引用与正文之间也按段落留白。用左右键移入间距可以编辑原来的空行。分隔线本身占用的行高计入上下留白。
+
+在标题下一段的开头按 Shift+Enter，光标只向下移动一行，标题间距保持不变。按 Enter 则另起一段。按退格可以回到原来的位置。
 
 连续按两次 Shift+Enter 后，光标可以停在中间的空行。撤销、重做或删除后再撤销，都会恢复原来的落点。原文件在本机重新打开时，路径和正文都匹配才会恢复这些换行。
 

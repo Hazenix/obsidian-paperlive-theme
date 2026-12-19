@@ -455,6 +455,11 @@
   height: var(--font-text-size);
 }
 
+/* 原生分隔线居中占一整行。上下两边只补足到 1rem，保留原生行高供光标进入。 */
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-space-rule {
+  height: max(0px, 1rem - (1lh - var(--hr-thickness, 2px)) / 2);
+}
+
 .markdown-source-view.mod-cm6.is-live-preview .paperlive-space-list {
   height: var(--paperlive-item-spacing, 0.5rem);
 }
