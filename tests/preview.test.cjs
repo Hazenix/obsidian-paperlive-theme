@@ -545,6 +545,43 @@ if (localNotes?.length) test("ArrowUp from a wrapped quote lands on text instead
   });
 });
 
+if (localNotes?.length) test("Chinese punctuation stays with the final character without splitting the native code span", async t => {
+  const { cursorCharForward, cursorCharBackward } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+      if (!/^(?:> )?\p{Script=Han}/u.test(line) || line.includes("|") || line.split("`").length !== 3) continue;
+      const match = /\x60([\w.]+)\x60[，。、；：！？]/.exec(line);
+      if (!match) continue;
+      const kind = line.startsWith(">") ? "quote" : match[1].length > 16 ? "long identifier" : "body";
+      if (!samples.has(kind)) samples.set(kind, { line, match });
+    }
+    if (samples.size === 3) break;
+  }
+  if (!samples.size) return t.skip("No inline code followed by Chinese punctuation");
+  for (const [kind, { line, match }] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, line);
+    const start = match.index;
+    const end = start + match[1].length + 2;
+    const syntax = Decoration.replace({});
+    const hostCode = Decoration.set([
+      syntax.range(start, start + 1),
+      Decoration.mark({ class: "cm-inline-code" }).range(start + 1, end - 1),
+      syntax.range(end - 1, end),
+    ]);
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorView.decorations.of(hostCode)) });
+    const span = view.contentDOM.querySelector(".paperlive-code-punctuation");
+    assert.equal(span.querySelectorAll(".cm-inline-code").length, 1);
+    assert.ok(span.textContent === match[1] + line[end]);
+    const body = span.querySelector(".cm-inline-code .paperlive-code-body");
+    assert.ok((body?.textContent ?? "") === match[1].slice(0, -1));
+    view.dispatch({ selection: { anchor: end } });
+    assert.ok(cursorCharForward(view) && cursorCharBackward(view));
+    assert.equal(view.state.selection.main.head, end);
+    assert.ok(view.state.doc.toString() === line);
+  });
+});
+
 if (localNotes?.length) test("inserting a quoted number keeps later items sequential without rewriting them", t => {
   const { undo, redo } = require("@codemirror/commands");
   for (const path of localNotes) {

@@ -44,6 +44,10 @@ In wrapped quotes, ↑ and ↓ follow each visual line. At the left edge the car
 
 Moving up or down across a Markdown link keeps its destination folded, including in headings, quotes and paragraphs with inline code. Click the label or move horizontally to edit the link. Link examples inside code stay visible.
 
+When the backticks are hidden, Chinese punctuation following inline code stays with the last character. Long code spans can still wrap.
+
+单反引号收起后，紧跟行内代码的中文逗号、顿号、句号等会和代码的最后一个字一起换行。长代码仍可折行，复制时保留原始 Markdown。
+
 In a quoted list, Enter creates a sibling item and Shift+Enter continues the same item. Press Enter on an empty item to move up one level. Numbering in the preview follows the first number of the list. Moving the caret to a number reveals its source. Inserting an item leaves the source of later items untouched.
 
 Use ↑ or ↓ to enter a standalone equation or quoted code block. The caret skips the opening and closing markers and follows wrapped lines. Click a character in quoted code to edit at that position.

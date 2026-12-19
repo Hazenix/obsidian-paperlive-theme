@@ -1,5 +1,5 @@
 const { editorInfoField, editorLivePreviewField, finishRenderMath, loadMathJax, loadPrism, MarkdownRenderer, Plugin, renderMath } = require("obsidian");
-const { EditorSelection, MapMode, Prec, StateEffect, StateField } = require("@codemirror/state");
+const { EditorSelection, findClusterBreak, MapMode, Prec, StateEffect, StateField } = require("@codemirror/state");
 const { invertedEffects } = require("@codemirror/commands");
 const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
 
@@ -1920,6 +1920,21 @@ const inlineFormats = [
   [/(?<![\\=])==(\S(?:.*?\S)?)==(?![=])/g, 2, 2, "cm-highlight"],
 ];
 
+// 反引号收起后，CodeMirror 会在代码和标点之间插入定位光标的图片。
+// 保留这些图片和原生代码边框。外层禁止在末字和标点之间断行，内层恢复长代码的折行。
+const codePunctuation = Decoration.mark({ class: "paperlive-code-punctuation" });
+const codeBody = Decoration.mark({ class: "paperlive-code-body" });
+function keepCodePunctuation(decorations, outer, line, from) {
+  for (const code of line.matchAll(inlineCode)) {
+    const end = code.index + code[0].length;
+    if (!/[，。、；：！？）】》」』]/.test(line[end])) continue;
+    const start = from + code.index;
+    const last = findClusterBreak(code[1], code[1].length, false);
+    outer.push(codePunctuation.range(start, from + end + 1));
+    if (last) decorations.push(codeBody.range(start + 1, start + 1 + last));
+  }
+}
+
 function hasUnderlinedGeneric(content) {
   if (!content.includes("`") || !/<u>/i.test(content)) return false;
   for (const underline of content.matchAll(/<u>(.+?)<\/u>/gi)) {
@@ -2171,6 +2186,10 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         (body[index] || quotedText[index] || listItem.test(content || line) ||
           headingStart.test(content || line) || (outerLists.length && isBodyLine(line.trimStart())))) {
       linkLines.add(index + 1);
+    }
+    if (!inCallout && withinList && line.includes("`") && !line.includes("``") &&
+        (body[index] || quotedText[index] || quotedItems.has(index + 1) || listItem.test(line))) {
+      keepCodePunctuation(decorations, outer, line, from);
     }
     // 列表标记之后也可以是标题。保留列表的圆点和缩进，只收起标题标记。
     const headingOffset = item?.width ?? 0;
