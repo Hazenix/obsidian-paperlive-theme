@@ -73,6 +73,6 @@ In quoted lists, Enter adds an item and Shift+Enter continues the current item. 
 
 ## Privacy and license / 隐私与许可
 
-The theme and helper contain no telemetry. The theme makes no network requests. Paperlive code is distributed under the [MIT License](LICENSE). The embedded Open Sans Latin variable fonts come from `@fontsource-variable/open-sans` 5.3.1 under the SIL Open Font License 1.1. The full font license is included in `theme.css`. Paperlive is independent of Typora and Obsidian.
+The theme and helper contain no telemetry. The theme makes no network requests. Paperlive code is distributed under the [MIT License](LICENSE). The four embedded Open Sans Latin fonts come from `@fontsource/open-sans` 4.2.1. The fonts are licensed under Apache License 2.0, included in `theme.css`. Paperlive is independent of Typora and Obsidian.
 
-主题和配套插件均无遥测。主题不发起网络请求。Paperlive 代码采用 [MIT License](LICENSE)。内嵌 Open Sans 拉丁字符子集来自 `@fontsource-variable/open-sans` 5.3.1，采用 SIL Open Font License 1.1，授权全文随 `theme.css` 分发。Paperlive 是独立项目。
+主题和配套插件均无遥测。主题不发起网络请求。Paperlive 代码采用 [MIT License](LICENSE)。内嵌的四款 Open Sans 拉丁字体来自 `@fontsource/open-sans` 4.2.1，字体采用 Apache License 2.0，授权全文随 `theme.css` 分发。Paperlive 是独立项目。
