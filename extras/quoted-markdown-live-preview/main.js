@@ -1485,12 +1485,18 @@ function quoteDepth(line) {
   return marker ? marker[0].split(">").length - 1 : 0;
 }
 const blockSpaces = new Map();
-function blockSpace(lines, index, inCallout, lists, besideListTable) {
+function blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists }) {
   let before = lines[index - 1];
   let after = lines[index + 1];
   if (before == null || after == null) return null;
   const line = lines[index];
   const depth = quoteDepth(line);
+  // 普通空行没有列表标记，下一段必须仍在列表内。额外缩进四列的代码保留其原始空行。
+  const nextIndent = indentColumns(after);
+  const codeIndent = (outerLists.at(-1) ?? 0) + 4;
+  const inList = outerLists.length > 0 && !inCallout && (lists > 0 ||
+    (before.trim() && after.trim() && indentColumns(before) < codeIndent && nextIndent < codeIndent &&
+      (nextIndent >= outerLists[0] || listItem.test(after))));
   if (depth) {
     if (inCallout || line.replace(quoteMarker, "").trim() ||
         quoteDepth(before) < depth || quoteDepth(after) < depth) return null;
@@ -1498,14 +1504,17 @@ function blockSpace(lines, index, inCallout, lists, besideListTable) {
     after = after.replace(quoteMarker, "");
     // 在段首回车时，先遇到空的可编辑段「> 」，再遇到分隔行「>」。
     if (line.endsWith(" ") && !after && lines[index + 1].endsWith(">")) return null;
-  } else if ((line && !besideListTable) || (!before.trim() && !after.trim())) {
+  } else if ((line && !besideListTable && !inList) || (!before.trim() && !after.trim())) {
     return null;
   }
   let kind = "paragraph";
   if (besideListTable) kind = "list-table";
   else if (tableRow.test(before) || tableRow.test(after)) kind = "table";
   else if (headingStart.test(before) || headingStart.test(after)) kind = "heading";
-  else if (listItem.test(before) && listItem.test(after)) kind = "list";
+  else if (inList) {
+    // 列表中引用框的外边距是 1rem，框内段落与列表续段都是 0.5rem。
+    kind = !depth && (quoteMarker.test(before) || quoteMarker.test(after)) ? "list-quote" : "list";
+  } else if (listItem.test(before) && listItem.test(after)) kind = "list";
   else if (!depth && ![before, after].some(text =>
     listItem.test(text) || quoteMarker.test(text) || /^(?:\\\[|\\\]|\$\$|!\[)/.test(text))) return null;
   const key = depth + "-" + lists + "-" + kind;
@@ -1900,11 +1909,11 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         lastSeparator = index;
       } else {
         decorations.push(blankLine.range(from));
-        // 列表的空行可能只含制表符。仅在相邻行属于表格时把它当成间距。
+        // 列表的段落分隔行可能只含制表符，表格上下另有独立间距。
         nextListTable = canSpace && !line.trim() ? listTableAt(index + 1) : null;
         const besideListTable = !line.trim() && (nextListTable !== null || afterListTable === index);
-        const space = canSpace && (!line || quote || besideListTable) &&
-          blockSpace(lines, index, inCallout, lists, besideListTable);
+        const space = canSpace && (!line || quote || outerLists.length || besideListTable) &&
+          blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists });
         if (space) {
           decorations.push(space.range(from, from + line.length));
           spacing.add(index + 1);

@@ -43,6 +43,8 @@ Use ↑ or ↓ to enter a standalone equation or quoted code block. The caret sk
 
 正文换行只在实时阅览中生效。空引用行上的 Enter、输入法选字、列表续写、提示块、代码块和普通表格沿用 Obsidian 的按键行为。引用中的编号列表和无序列表按层级缩进，长列表项折行时，后续文字与首行正文对齐。
 
+列表里的续段与列表项使用相同的段间距。列表内的引用框上下各留 1rem，框内段落之间留 0.5rem。配合新版主题使用时，每一级的列表正文、续段和引用框都按 30px 缩进。
+
 Two consecutive Shift+Enter presses keep the middle line editable, including after undo and redo. Markdown stores the same two line breaks as a paragraph break, so reopening the file can restore paragraph spacing.
 
 连续按两次 Shift+Enter 后，光标可以停在中间的空行。撤销、重做或删除后再撤销，都会恢复原来的落点。插件不写入隐藏字符，两次换行在 Markdown 中和分段相同，重新打开笔记后可能按段落显示。

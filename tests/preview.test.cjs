@@ -279,6 +279,54 @@ if (localNotes?.length) test("undo and redo preserve soft line stops in existing
   });
 });
 
+if (localNotes?.length) test("paragraphs and blockquotes in existing lists use their own vertical spacing", t => {
+  const samples = new Map();
+  for (const path of localNotes) {
+    const lines = readFileSync(path, "utf8").split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      if (!/^(?:\d+\.|[*+-]) +\S/.test(lines[i])) continue;
+      let end = i + 1;
+      while (end < lines.length && /^(?: +\S.*|)$/.test(lines[end])) end++;
+      if (end - i < 3 || end - i > 100) continue;
+      const source = lines.slice(i, end).join("\n");
+      const tokens = markdown.parse(source, {});
+      const paragraphs = tokens.filter(token => token.type === "paragraph_open");
+      if (!paragraphs.length || tokens.some(token => /^(?:fence|code_block|table_open)$/.test(token.type))) continue;
+      for (let n = 1; n < paragraphs.length; n++) {
+        const [start, gap] = paragraphs[n - 1].map;
+        const next = paragraphs[n].map[0];
+        if (next !== gap + 1) continue;
+        const before = lines[i + start], after = lines[i + next];
+        const quote = /^ +> +[\p{Script=Han}a-zA-Z]/u;
+        const plain = /^ +[\p{Script=Han}a-zA-Z]/u;
+        const isItem = /^(?:\d+\.|[*+-]) +\S/;
+        let kind;
+        if (isItem.test(before) && quote.test(after)) kind = "enter quote";
+        if (quote.test(before) && quote.test(after) && /^ +> *$/.test(lines[i + gap])) kind = "in quote";
+        if (quote.test(before) && plain.test(after)) kind = "leave quote";
+        if (isItem.test(before) && plain.test(after)) kind = "continuation";
+        if (kind && !samples.has(kind)) samples.set(kind, { source, gap });
+      }
+      if (samples.size === 4) break;
+    }
+    if (samples.size === 4) break;
+  }
+  if (!samples.size) return t.skip("No list with paragraphs or blockquotes found");
+  for (const [kind, { source, gap }] of samples) {
+    const state = editor(source);
+    const line = state.doc.line(gap + 1);
+    const classes = [];
+    state.facet(EditorView.decorations)[0].between(line.from, line.to, (from, to, value) => {
+      if (value.spec.reveal === "spacing") classes.push(value.spec.widget.className);
+    });
+    const expected = ["enter quote", "leave quote"].includes(kind) ? "list-quote" : "list";
+    assert.ok(classes.some(value => value.split(" ").includes("paperlive-space-" + expected)), kind);
+    assert.equal(classes.some(value => value.includes("paperlive-space-quoted")), kind === "in quote");
+    assert.ok(state.doc.toString() === source);
+  }
+  t.diagnostic([...samples.keys()].join(", "));
+});
+
 if (localNotes?.length) test("quoted lists follow the nesting parsed from existing Markdown", t => {
   let items = 0, ordered = 0, children = 0;
   for (const path of localNotes) {
