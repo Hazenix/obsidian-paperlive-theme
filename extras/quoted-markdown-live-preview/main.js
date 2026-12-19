@@ -391,6 +391,23 @@ function enableTableEditing(view, container, start, field) {
   }
 }
 
+// 外层列表带着整条引用竖线移动，引用内的列表只需要缩进内容。
+function quoteIndent(line, lists) {
+  const levels = /^[ \t>]*/.exec(line)[0].split(">");
+  return { lists, inner: Math.floor(indentColumns(levels.at(-1)) / 4), depth: levels.length - 1 };
+}
+
+function sameIndent(left, right) {
+  return left === right || (left != null && right != null && left.lists === right.lists &&
+    left.inner === right.inner && left.depth === right.depth);
+}
+
+function applyQuoteIndent(element, indent) {
+  element.style.setProperty("--paperlive-outer-lists", indent.lists);
+  element.style.setProperty("--paperlive-inner-lists", indent.inner);
+  element.style.setProperty("--paperlive-quote-depth", indent.depth);
+}
+
 class QuotedTableWidget extends WidgetType {
   constructor(plugin, markdown, start, indent) {
     super();
@@ -402,16 +419,13 @@ class QuotedTableWidget extends WidgetType {
 
   eq(other) {
     return this.markdown === other.markdown && this.start === other.start &&
-      this.indent.lists === other.indent.lists && this.indent.inner === other.indent.inner &&
-      this.indent.depth === other.indent.depth;
+      sameIndent(this.indent, other.indent);
   }
 
   toDOM(view) {
     const container = view.dom.ownerDocument.createElement("div");
     container.className = "typora-quote-table markdown-rendered";
-    container.style.setProperty("--paperlive-outer-lists", this.indent.lists);
-    container.style.setProperty("--paperlive-inner-lists", this.indent.inner);
-    container.style.setProperty("--paperlive-quote-depth", this.indent.depth);
+    applyQuoteIndent(container, this.indent);
     void MarkdownRenderer.renderMarkdown(this.markdown, container, "", this.plugin)
       .then(() => renderFormulas(container, this.markdown))
       .then(() => enableTableEditing(view, container, this.start, this.plugin.previewField))
@@ -429,9 +443,6 @@ function getQuotedTable(doc, firstLineNumber, lists) {
   const separatorMatch = quotedTableLinePattern.exec(separator.text);
   if (!separatorMatch || separatorMatch[1] !== headerMatch[1] ||
       !tableSeparatorPattern.test(separatorMatch[2])) return null;
-  // 引用外的列表连同竖线一起右移。引用内的列表只右移表格。
-  const levels = headerMatch[1].split(">");
-  const inner = Math.floor(indentColumns(levels.at(-1)) / 4);
 
   const rows = [headerMatch[2], separatorMatch[2]];
   let lastLine = separator;
@@ -447,7 +458,7 @@ function getQuotedTable(doc, firstLineNumber, lists) {
     to: lastLine.to,
     lastLineNumber: lastLine.number,
     markdown: rows.join("\n"),
-    indent: { lists, inner, depth: levels.length - 1 },
+    indent: quoteIndent(headerMatch[1], lists),
   };
 }
 
@@ -473,7 +484,6 @@ function displayBlock(lines, index, from) {
       return {
         from, to, tex, display: true, block: true, quoted: depth > 0, lastIndex: next,
         native: opening[2] === "$$", depth,
-        indent: /^\s*/.exec(opening[1])[0].length,
         editAt: from + lines[index].length + 1 + prefix.exec(lines[index + 1])[0].length,
       };
     }
@@ -533,14 +543,15 @@ function codeSections(lines) {
 }
 
 class QuotedCodeWidget extends WidgetType {
-  constructor(section) {
+  constructor(section, indent) {
     super();
     this.section = section;
+    this.indent = indent;
   }
 
   eq(other) {
     const { from, language, rows } = this.section;
-    return from === other.section.from && language === other.section.language &&
+    return from === other.section.from && language === other.section.language && sameIndent(this.indent, other.indent) &&
       rows.length === other.section.rows.length && rows.every((row, index) =>
         row.body === other.section.rows[index].body && row.at === other.section.rows[index].at);
   }
@@ -549,6 +560,7 @@ class QuotedCodeWidget extends WidgetType {
     const doc = view.dom.ownerDocument;
     const container = doc.createElement("div");
     container.className = "paperlive-quote-code markdown-rendered";
+    applyQuoteIndent(container, this.indent);
     const pre = doc.createElement("pre");
     const code = doc.createElement("code");
     container.append(pre);
@@ -674,15 +686,16 @@ function typeset(source, formula, doc) {
 }
 
 class FormulaWidget extends WidgetType {
-  constructor(source, formula) {
+  constructor(source, formula, indent) {
     super();
     this.source = source;
     this.formula = formula;
+    this.indent = indent;
   }
 
   eq(other) {
     return this.source === other.source && this.formula.from === other.formula.from &&
-      this.formula.number === other.formula.number;
+      this.formula.number === other.formula.number && sameIndent(this.indent, other.indent);
   }
 
   toDOM(view) {
@@ -692,7 +705,7 @@ class FormulaWidget extends WidgetType {
     if (this.formula.number) element.dataset.paperliveNumber = this.formula.number;
     if (this.formula.quoted) {
       element.classList.add("paperlive-quoted-formula");
-      element.style.marginInlineStart = this.formula.indent + "ch";
+      applyQuoteIndent(element, this.indent);
     }
     // CodeMirror 会复用视口内的 DOM，创建控件时就附上排版结果。
     element.appendChild(typeset(this.source, this.formula, element.ownerDocument));
@@ -1309,7 +1322,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         decorations.push(Decoration.replace({
           block: true,
           reveal: "quoted-code",
-          widget: new QuotedCodeWidget(section),
+          widget: new QuotedCodeWidget(section, quoteIndent(line, lists)),
         }).range(from, section.to));
       }
       start = section.to + 1;
@@ -1324,7 +1337,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         block: true,
         inclusive: true,
         reveal: math.quoted ? "quoted-math" : "block-math",
-        widget: new FormulaWidget(text.slice(from, math.to), math),
+        widget: new FormulaWidget(text.slice(from, math.to), math, math.quoted ? quoteIndent(line, lists) : undefined),
       }).range(from, math.to));
       index = math.lastIndex;
       start = math.to + 1;

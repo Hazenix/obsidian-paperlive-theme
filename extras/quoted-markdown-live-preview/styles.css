@@ -147,9 +147,17 @@
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.typora-quote-heading-6 { font-size: var(--h6-size); line-height: var(--h6-line-height); }
 
 .markdown-source-view.mod-cm6.is-live-preview :is(.typora-quote-table, .paperlive-quoted-formula, .paperlive-quote-code) {
+  --list-offset: calc(var(--paperlive-outer-lists, 0) * 30px);
+  --quote-bar: var(--blockquote-border-thickness, 4px);
+  --quote-step: calc(15px + var(--quote-bar));
+  --quote-offset: calc(var(--paperlive-quote-depth, 1) * var(--quote-step));
   display: block;
-  border-inline-start: var(--blockquote-border-thickness, 4px) solid var(--blockquote-border-color);
-  padding-inline: 15px;
+  /* 块控件默认居中。缩进后只占余下宽度，使竖线与上下文对齐。 */
+  margin-inline-start: var(--list-offset) !important;
+  width: calc(100% - var(--list-offset)) !important;
+  padding-inline: calc(var(--quote-offset) + var(--paperlive-inner-lists, 0) * 30px) 15px;
+  background: repeating-linear-gradient(to right, var(--blockquote-border-color) 0 var(--quote-bar),
+    transparent var(--quote-bar) var(--quote-step)) left top / var(--quote-offset) 100% no-repeat;
   margin-block: 0;
   overflow-x: auto;
   color: var(--blockquote-color);
@@ -200,17 +208,6 @@
 
 /* CM6 的 break-spaces 会把渲染器留在 </table> 后的换行也算成一行。 */
 .markdown-source-view.mod-cm6.is-live-preview .typora-quote-table {
-  --table-offset: calc(var(--paperlive-outer-lists, 0) * 30px);
-  --quote-bar: var(--blockquote-border-thickness, 4px);
-  --quote-step: calc(15px + var(--quote-bar));
-  --quote-offset: calc(var(--paperlive-quote-depth, 1) * var(--quote-step));
-  /* 编辑器会把块控件居中。显式限制剩余宽度，防止嵌套表格伸出正文右边界。 */
-  margin-inline-start: var(--table-offset) !important;
-  width: calc(100% - var(--table-offset)) !important;
-  padding-inline-start: calc(var(--quote-offset) + var(--paperlive-inner-lists, 0) * 30px);
-  border-inline-start: none;
-  background: repeating-linear-gradient(to right, var(--blockquote-border-color) 0 var(--quote-bar),
-    transparent var(--quote-bar) var(--quote-step)) left top / var(--quote-offset) 100% no-repeat;
   white-space: normal;
 }
 
@@ -281,6 +278,20 @@
 
 .markdown-source-view.mod-cm6.is-live-preview .paperlive-space-table {
   height: var(--paperlive-table-spacing, 1.125em);
+}
+
+/* Typora 的代码框与相邻段落相距 15px。已有间距时复用该行，避免再叠加一层。 */
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-block-space:has(+ .paperlive-quote-code),
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-quote-code + .paperlive-block-space {
+  height: 15px;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line:not(.paperlive-gap) + .paperlive-quote-code {
+  padding-block-start: 15px;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-quote-code:has(+ .cm-line:not(.paperlive-gap), + .paperlive-quote-code) {
+  padding-block-end: 15px;
 }
 
 /* 普通表格上下已经各有一段拖拽区。引用表格没有原生拖拽区。 */

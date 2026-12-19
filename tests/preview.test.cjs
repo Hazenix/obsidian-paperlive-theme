@@ -267,6 +267,34 @@ if (localNotes?.length) test("quoted lists follow the nesting parsed from existi
   t.diagnostic(items + " quoted items, " + ordered + " ordered, " + children + " nested");
 });
 
+if (localNotes?.length) test("quoted code follows the parent list and quote depth in existing notes", t => {
+  let checked = 0, nested = 0;
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8");
+    if (!/^[ \t]*>[^\n]*?(?:`{3}|~{3})/m.test(text)) continue;
+    const state = editor(text);
+    const blocks = new Map(widgets(state, "quoted-code").map(widget =>
+      [state.doc.lineAt(widget.section.from).number, widget]));
+    if (!blocks.size) continue;
+    const parents = [];
+    for (const token of markdown.parse(text, {})) {
+      if (token.nesting > 0) parents.push(token.type);
+      if (token.nesting < 0) parents.pop();
+      if (token.type !== "fence" || !parents.includes("blockquote_open")) continue;
+      const widget = blocks.get(token.map[0] + 1);
+      if (!widget) continue; // Mermaid 等由宿主渲染。
+      const lists = parents.slice(0, parents.indexOf("blockquote_open")).filter(type => type === "list_item_open").length;
+      const depth = parents.filter(type => type === "blockquote_open").length;
+      const block = widget.toDOM({ dom: document.body });
+      assert.equal(block.style.getPropertyValue("--paperlive-outer-lists"), String(lists));
+      assert.equal(block.style.getPropertyValue("--paperlive-quote-depth"), String(depth));
+      if (lists) nested++;
+      checked++;
+    }
+  }
+  t.diagnostic(checked + " quoted code blocks, " + nested + " inside lists");
+});
+
 if (localNotes?.length) test("split quote prefixes and inline generic types keep the rest of an existing quote readable", t => {
   for (const path of localNotes) {
     const lines = readFileSync(path, "utf8").split(/\r?\n/);
