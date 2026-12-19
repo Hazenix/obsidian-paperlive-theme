@@ -207,6 +207,7 @@ if (localNotes?.length) test("existing quotes split, rejoin and keep structural 
     const move = anchor => view.dispatch({ selection: { anchor } });
     move(doc.length);
     if (typeof kind === "string") {
+      if (kind === "callout") assert.equal(view.contentDOM.querySelector(".paperlive-quote-prefix"), null);
       if (kind === "list prefix") move(2);
       assert.ok(!pressReturn(view) && !pressReturn(view, { shiftKey: true }));
       return;
@@ -233,6 +234,8 @@ if (localNotes?.length) test("existing quotes split, rejoin and keep structural 
     move(doc.length);
     for (let count = 0; count < 3; count++) assert.ok(pressReturn(view, { shiftKey: true }));
     assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, 4);
+    const prefixes = view.contentDOM.querySelectorAll(".cm-line.paperlive-nested-quote .paperlive-quote-prefix");
+    assert.deepEqual(Array.from(prefixes, span => span.textContent), [kind === 1 ? ">" : "> ", "> ", "> ", "> "]);
     assert.equal(view.contentDOM.querySelectorAll(".paperlive-space-quoted").length, 0);
   });
 });
@@ -494,6 +497,54 @@ if (localNotes?.length) test("quoted lists continue at the same depth and keep s
   });
 });
 
+if (localNotes?.length) test("ArrowUp from a wrapped quote lands on text instead of its hidden prefix", async t => {
+  const { EditorSelection } = require("@codemirror/state");
+  const samples = new Map();
+  for (const path of localNotes) {
+    const lines = readFileSync(path, "utf8").split(/\r?\n/);
+    for (const [i, line] of lines.entries()) {
+      if (line.length < 55 || line.includes("|")) continue;
+      const marker = /^(> )([-*+] |\d+[.] )(?=\p{L})/u.exec(line);
+      const prior = /^(> )([-*+] |\d+[.] )(?=\p{L})/u.exec(lines[i - 1] ?? "");
+      if (marker) {
+        const kind = marker[2].length === 2 ? "bullet" : "number";
+        samples.set(kind, { source: line, offset: marker[0].length });
+      } else if (prior && line.startsWith("> " + " ".repeat(prior[2].length)) &&
+                 /^\p{L}/u.test(line.slice(prior[0].length))) {
+        samples.set("continuation", { source: lines[i - 1] + "\n" + line, offset: prior[0].length });
+      }
+      if (samples.size === 3) break;
+    }
+    if (samples.size === 3) break;
+  }
+  if (!samples.size) return t.skip("No long quoted items found");
+  for (const [kind, { source, offset }] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, source);
+    const line = view.state.doc.line(view.state.doc.lines);
+    const start = line.from + offset;
+    const wrap = start + 15;
+    view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(wrap, 1, undefined, 49)]) });
+    // 同一个文档偏移可以对应上一视觉行的结尾或本行开头。
+    view.coordsAtPos = (pos, side) => {
+      const top = pos < line.from ? 0 : pos < wrap || (pos === wrap && side < 0) ? 25 : 50;
+      return { top, bottom: top + 22, left: 49 };
+    };
+    const key = options => !view.contentDOM.dispatchEvent(new document.defaultView.KeyboardEvent(
+      "keydown", { key: "ArrowUp", bubbles: true, cancelable: true, ...options }));
+    // 正常落在正文中的移动交给编辑器处理。
+    view.moveVertically = () => EditorSelection.cursor(start + 2);
+    assert.ok(!key());
+    assert.equal(view.state.selection.main.head, wrap);
+    // 实测命中点位于标记后的空格。续行中 CodeMirror 会进一步跨过整个原子范围。
+    view.moveVertically = () => EditorSelection.cursor(kind === "continuation" ? line.from - 1 : start - 1);
+    assert.ok(!key({ shiftKey: true }) && !key({ isComposing: true }));
+    assert.ok(key());
+    assert.equal(view.state.selection.main.head, start);
+    assert.equal(view.state.selection.main.goalColumn, 49);
+    assert.ok(view.state.doc.toString() === source);
+  });
+});
+
 if (localNotes?.length) test("inserting a quoted number keeps later items sequential without rewriting them", t => {
   const { undo, redo } = require("@codemirror/commands");
   for (const path of localNotes) {
@@ -680,7 +731,12 @@ if (localNotes?.length) test("vertical arrows enter visible equations and quoted
       assert.equal(previews[0].formula.tex, equation.tex);
       assert.equal(previews[0].formula.number, equation.number);
       assert.equal(view.contentDOM.querySelectorAll(".paperlive-quoted-math-end").length, Number(equation.native));
-      assert.equal(view.contentDOM.querySelectorAll(".paperlive-quote-prefix").length, last - first + 1);
+      // 外面的引用正文也有前缀。逐行核对公式内的标记，包括开始和结束围栏。
+      for (let n = first; n <= last; n++) {
+        const node = view.domAtPos(doc.line(n).from).node;
+        const row = (node.nodeType === 3 ? node.parentElement : node).closest(".cm-line");
+        assert.equal(row.querySelectorAll(".paperlive-quote-prefix").length, 1);
+      }
     }
     assert.ok(!pressReturn(view) && !pressReturn(view, { shiftKey: true }));
     assert.ok(key("ArrowUp"));
@@ -980,6 +1036,17 @@ if (localNotes?.length) test("Enter keeps the original quote depth and never joi
     const view = mountEditor(t, match[0]);
     const line = view.state.doc.line(3);
     const start = line.from + match[1].length;
+    // 从内层引用首列回到外层，再向下进入较深的正文。命中前缀时仍保留原来的目标列。
+    const { EditorSelection } = require("@codemirror/state");
+    view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(start, 1, undefined, 19)]) });
+    view.coordsAtPos = pos => ({ top: pos < line.from ? 0 : 38, bottom: pos < line.from ? 22 : 60, left: 38 });
+    view.posAndSideAtCoords = point => ({ pos: point.y < 30 ? 1 : line.from + 2, assoc: 1 });
+    for (const [key, position] of [["ArrowUp", 2], ["ArrowDown", start]]) {
+      const event = new document.defaultView.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      assert.ok(!view.contentDOM.dispatchEvent(event));
+      assert.equal(view.state.selection.main.head, position);
+      assert.equal(view.state.selection.main.goalColumn, 19);
+    }
     for (const getRanges of view.state.facet(EditorView.atomicRanges)) {
       getRanges(view).between(start, start, from => assert.ok(from >= line.from));
     }

@@ -229,16 +229,17 @@ function blockNeighbor(doc, number, step, spacing) {
   return doc.line(adjacent);
 }
 
+function selectVertical(view, position, assoc, goal) {
+  const cursor = EditorSelection.cursor(position, assoc, undefined, goal);
+  view.dispatch({ selection: EditorSelection.create([cursor]), scrollIntoView: true, userEvent: "select.keyboard" });
+}
+
 function moveToBlockLine(view, line, step, goal, entering, item) {
   const prefix = (entering?.prefix ?? quoteMarker).exec(line.text)?.[0].length ?? 0;
   const start = line.from + prefix + (item?.width ?? 0);
   const edge = step > 0 ? start : line.to;
-  function select(position, assoc) {
-    const cursor = EditorSelection.cursor(position, assoc, undefined, goal);
-    view.dispatch({ selection: EditorSelection.create([cursor]), scrollIntoView: true, userEvent: "select.keyboard" });
-  }
   // 折叠时只有控件的位置。先展开，再按实际像素找首行或末行，不能按字符数猜中文或软折行的列。
-  if (entering) select(edge, step);
+  if (entering) selectVertical(view, edge, step, goal);
   const row = view.coordsAtPos(edge, step);
   const x = view.contentDOM.getBoundingClientRect().left + goal;
   const point = row && { x, y: (row.top + row.bottom) / 2 };
@@ -246,7 +247,22 @@ function moveToBlockLine(view, line, step, goal, entering, item) {
   const hit = point && (view.posAndSideAtCoords?.(point) ?? { pos: view.posAtCoords(point), assoc: -step });
   const valid = hit?.pos != null && hit.pos >= line.from && hit.pos <= line.to;
   const anchor = valid ? Math.max(start, hit.pos) : edge;
-  if (!entering || anchor !== edge) select(anchor, valid ? hit.assoc : step);
+  if (!entering || anchor !== edge) selectVertical(view, anchor, valid ? hit.assoc : step, goal);
+  return true;
+}
+
+// 从第二视觉行向上时，命中点可能是编号后的空格。续行的原子范围还会把这个
+// 落点推到上一段。仅纠正越过本行正文起点的移动，保留正常折行和左右键编辑。
+function moveUpInsideQuote(view, index, line, cursor) {
+  const item = index.quotedItems.get(line.number);
+  const prefix = item ? quoteMarker.exec(line.text)[0].length + item.width : index.quotedText[line.number - 1];
+  const start = line.from + prefix;
+  if (!prefix || cursor.head <= start) return false;
+  const first = view.coordsAtPos(start, 1);
+  const caret = view.coordsAtPos(cursor.head, cursor.assoc || -1);
+  if (!first || !caret || caret.top < first.bottom || view.moveVertically(cursor, false).head >= start) return false;
+  const goal = cursor.goalColumn ?? caret.left - view.contentDOM.getBoundingClientRect().left;
+  selectVertical(view, start, 1, goal);
   return true;
 }
 
@@ -255,11 +271,13 @@ function moveAcrossBlock(view, index, down) {
   if (!selection.main.empty || selection.ranges.length !== 1 || view.state.readOnly ||
       !view.state.facet(EditorView.editable) || view.dom.closest(".cm-table-widget, .cm-embed-block, .callout")) return false;
   const line = doc.lineAt(selection.main.head);
+  if (!down && moveUpInsideQuote(view, index, line, selection.main)) return true;
   const step = down ? 1 : -1;
   const adjacent = blockNeighbor(doc, line.number, step, index.spacing);
   if (!adjacent) return false;
   const fence = index.fences.get(adjacent.number);
-  if (!fence && !index.quotedItems.has(adjacent.number) && !nestedTableLinePattern.test(adjacent.text)) return false;
+  if (!fence && !index.quotedText[adjacent.number - 1] && !index.quotedItems.has(adjacent.number) &&
+      !nestedTableLinePattern.test(adjacent.text)) return false;
   // 长段落和代码先走完当前行的软折行，才允许进入或离开块。
   const caret = view.coordsAtPos(selection.main.head, selection.main.assoc || step);
   const edge = view.coordsAtPos(down ? line.to : line.from, -step);
@@ -1856,7 +1874,7 @@ function quotedItem(content, columns, soft) {
 }
 
 function decorateQuote(decorations, from, prefix, depth, item, repair, lists) {
-  if (!item && depth === 1 && !repair && !lists) return;
+  // 单层引用也把缩进放在整行上。仅给开头的 > 留宽，会让折行后的正文退回左边框。
   const classes = ["paperlive-nested-quote"];
   const styles = ["--paperlive-quote-depth:" + depth];
   const start = from + prefix.length;
@@ -2173,7 +2191,9 @@ function indexDocument(doc, plugin, notePath, softReturns) {
 
     if (quote && !inCallout) {
       if (!repairQuote && hasUnderlinedGeneric(content)) repairQuote = true;
-      decorateQuote(decorations, from, quote[0], depth, item, repairQuote, lists);
+      if (quotedText[index] || heading || item || depth > 1 || repairQuote || lists) {
+        decorateQuote(decorations, from, quote[0], depth, item, repairQuote, lists);
+      }
       if (repairQuote) restoreQuoteFormatting(decorations, outer, from + quote[0].length, content);
     }
     while (formulaIndex < formulas.length && formulas[formulaIndex].from < start) {

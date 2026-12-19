@@ -419,6 +419,15 @@
   --indentation-guide-width: 0;
 }
 
+/* 透明前缀只占用左侧已有的引用缩进。末尾即为光标位置。
+   保留行内文字布局，避免编辑器单独包裹空格时丢失光标的测量位置。 */
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-nested-quote.paperlive-gap:not(.paperlive-quote-item) :is(.cm-formatting-quote, .paperlive-quote-prefix) {
+  width: var(--paperlive-bars);
+  margin-inline-start: calc(-1 * var(--paperlive-bars));
+  text-align: end;
+  white-space: pre;
+}
+
 /* Markdown 段落分隔符没有光标落点，间距和阅读视图一致。 */
 .markdown-source-view.mod-cm6.is-live-preview :is(.paperlive-paragraph-break, .paperlive-block-space) {
   height: var(--p-spacing, 0.8em);
