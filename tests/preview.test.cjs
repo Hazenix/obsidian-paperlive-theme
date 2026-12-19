@@ -236,6 +236,49 @@ if (localNotes?.length) test("existing quotes split, rejoin and keep structural 
   });
 });
 
+if (localNotes?.length) test("undo and redo preserve soft line stops in existing text and blockquotes", async t => {
+  const { undo, redo, cursorCharBackward, cursorCharForward } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+      const prefix = /^(> )?(?=\p{Script=Han}{5})/u.exec(line);
+      if (prefix && !line.includes("|")) samples.set(prefix[0], line);
+      if (samples.size === 2) break;
+    }
+    if (samples.size === 2) break;
+  }
+  if (!samples.size) return t.skip("No plain paragraphs found");
+  for (const [prefix, doc] of samples) await t.test(prefix ? "quote" : "body", t => {
+    const view = mountEditor(t, doc);
+    const anchor = prefix.length + 2;
+    view.dispatch({ selection: { anchor } });
+    const soft = () => assert.ok(pressReturn(view, { shiftKey: true }));
+    const checkLines = () => {
+      assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, 3);
+      assert.equal(view.contentDOM.querySelectorAll(".paperlive-paragraph-break, .paperlive-block-space").length, 0);
+      assert.ok(cursorCharBackward(view));
+      assert.equal(view.state.selection.main.head, anchor + 1 + prefix.length);
+      assert.ok(cursorCharForward(view));
+    };
+    soft();
+    soft();
+    const split = view.state.doc;
+    checkLines();
+    assert.ok(undo(view) && undo(view) && view.state.doc.toString() === doc);
+    assert.ok(redo(view) && redo(view) && view.state.doc.eq(split));
+    checkLines();
+    // 删掉两次软换行再撤销，恢复相同的 Markdown 和原来的两个独立落点。
+    view.dispatch({ changes: { from: anchor, to: view.state.selection.main.head }, userEvent: "delete.selection" });
+    assert.ok(view.state.doc.toString() === doc);
+    assert.ok(undo(view) && view.state.doc.eq(split));
+    checkLines();
+    assert.ok(redo(view) && view.state.doc.toString() === doc);
+    assert.ok(pressReturn(view));
+    assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, 2);
+    assert.equal(view.contentDOM.querySelectorAll(".paperlive-paragraph-break, .paperlive-block-space").length, 1);
+  });
+});
+
 if (localNotes?.length) test("quoted lists follow the nesting parsed from existing Markdown", t => {
   let items = 0, ordered = 0, children = 0;
   for (const path of localNotes) {

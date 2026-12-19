@@ -1,5 +1,6 @@
 const { editorInfoField, editorLivePreviewField, finishRenderMath, loadMathJax, loadPrism, MarkdownRenderer, Plugin, renderMath } = require("obsidian");
 const { EditorSelection, MapMode, Prec, StateEffect, StateField } = require("@codemirror/state");
+const { invertedEffects } = require("@codemirror/commands");
 const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
 
 const quotedListMarker = Decoration.mark({ class: "typora-quote-list-marker" });
@@ -1437,7 +1438,9 @@ class WidgetPreview {
 const headingStart = /^ {0,3}#{1,6}[ \t]+/;
 const blankLine = Decoration.line({ class: "paperlive-gap" });
 const paragraphBoundary = Decoration.mark({});
-const softReturn = StateEffect.define();
+const softReturn = StateEffect.define({
+  map: (position, changes) => changes.mapPos(position, 1, MapMode.TrackAfter) ?? undefined,
+});
 
 // 两个换行组成一个段落边界。中间行用块控件表示，方向键按可见文本行移动，保留原来的列。
 class ParagraphGap extends WidgetType {
@@ -1519,8 +1522,25 @@ function mapSoftReturns(previous, transaction) {
     const mapped = transaction.changes.mapPos(position, 1, MapMode.TrackAfter);
     if (mapped !== null) breaks.add(mapped);
   }
-  for (const effect of transaction.effects) if (effect.is(softReturn)) breaks.add(effect.value);
+  for (const effect of transaction.effects) {
+    if (effect.is(softReturn) && effect.value < transaction.newDoc.length &&
+        transaction.newDoc.lineAt(effect.value).to === effect.value) breaks.add(effect.value);
+  }
   return breaks;
+}
+
+// 历史记录会还原换行符，但两个换行符也可能是段落。仅给被删掉的软换行
+// 附上逆操作。撤销插入时也会走这里，因此重做时能恢复同一个光标落点。
+function restoreSoftReturns(transaction, field) {
+  const effects = [];
+  const previous = transaction.startState.field(field, false)?.index.softReturns;
+  if (!transaction.docChanged || !previous?.size) return effects;
+  for (const position of previous) {
+    if (transaction.changes.mapPos(position, 1, MapMode.TrackAfter) === null) {
+      effects.push(softReturn.of(position));
+    }
+  }
+  return effects;
 }
 
 const leadingUnderline = /^<u>[^<>]+<\/u>/i;
@@ -2105,6 +2125,7 @@ module.exports = class QuoteListLivePreview extends Plugin {
     this.registerEditorExtension([
       ViewPlugin.define(view => new WidgetPreview(view, this)),
       field,
+      invertedEffects.of(transaction => restoreSoftReturns(transaction, field)),
       EditorView.atomicRanges.of(view => view.state.field(field, false)?.index.boundaries ?? Decoration.none),
       Prec.highest(EditorView.domEventHandlers({
         keydown(event, view) {

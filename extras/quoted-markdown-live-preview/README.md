@@ -43,9 +43,9 @@ Use ↑ or ↓ to enter a standalone equation or quoted code block. The caret sk
 
 正文换行只在实时阅览中生效。空引用行上的 Enter、输入法选字、列表续写、提示块、代码块和普通表格沿用 Obsidian 的按键行为。引用中的编号列表和无序列表按层级缩进，长列表项折行时，后续文字与首行正文对齐。
 
-Two soft breaks can look like a paragraph break in saved Markdown. The editor remembers them during editing without adding hidden characters. Reopening the file can restore paragraph spacing.
+Two consecutive Shift+Enter presses keep the middle line editable, including after undo and redo. Markdown stores the same two line breaks as a paragraph break, so reopening the file can restore paragraph spacing.
 
-连续两次段内换行写入文件后可能与分段相同。编辑期间插件会记住两次换行，不会向笔记添加隐藏字符。重新打开笔记后可能按段落显示。
+连续按两次 Shift+Enter 后，光标可以停在中间的空行。撤销、重做或删除后再撤销，都会恢复原来的落点。插件不写入隐藏字符，两次换行在 Markdown 中和分段相同，重新打开笔记后可能按段落显示。
 
 Click a formula to edit TeX. Tables in quotes and deeply indented list items support cell editing. Shift+Enter inserts a line break in the cell. Enter or blur commits the change, Tab and Shift+Tab move between cells, and Escape cancels. Arrow keys navigate across cell boundaries and follow wrapped lines. Use Cmd/Ctrl+Enter to insert a row below, or Tab in the last cell to append a row. Option/Alt-click opens the table source. Normal tables keep Obsidian's native editor.
 
