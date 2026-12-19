@@ -44,9 +44,9 @@ Select **Settings → Editor → Default editing mode → Live Preview**. The th
 
 选择 **设置 → 编辑器 → 默认编辑模式 → 实时阅览**。主题负责字体、间距和颜色。[配套插件](extras/quoted-markdown-live-preview/)负责正文换行、公式预览和引用内编辑。可以用 [preview.md](preview.md) 在实时阅览和阅读视图之间对照。
 
-With the plugin enabled, **Enter** starts a new paragraph in ordinary text. **Shift+Enter** starts a new line within the paragraph. The up and down arrows move between visible lines, skipping the Markdown separator.
+With the plugin enabled, **Enter** starts a new paragraph in ordinary text and single-level blockquotes. **Shift+Enter** starts a new line within the paragraph. The up and down arrows move between visible lines, skipping the Markdown separator.
 
-启用插件后，在普通正文中按 **Enter** 另起一段，按 **Shift+Enter** 在同一段内换行。上下方向键在可见文字行之间移动，直接跨过段间留白。
+启用插件后，在正文和单层引用的普通段落中按 **Enter** 另起一段，按 **Shift+Enter** 在同一段内换行。上下方向键直接跨过段间留白。引用里会自动续写 `>`，在下一行开头按退格即可合并。
 
 ## Optional companion plugin / 可选配套插件
 
@@ -66,9 +66,9 @@ To restore Link Favicons icons in notes, use the CSS snippet below. 如需恢复
 body { --paperlive-favicon-display: inline-block; }
 ```
 
-Obsidian handles Markdown parsing and the Enter key in lists, blockquotes and code blocks. Some active syntax markers and complex nested blocks can differ from Typora. Native callouts such as `> [!tip]` retain their Obsidian behavior.
+Obsidian handles Markdown parsing and the Enter key in lists, nested blockquotes and code blocks. Some active syntax markers and complex nested blocks can differ from Typora. Native callouts such as `> [!tip]` retain their Obsidian behavior.
 
-Markdown 解析以及列表、引用和代码块的回车行为仍由 Obsidian 控制。当前编辑位置的语法标记和复杂嵌套块可能与 Typora 有差异。`> [!tip]` 等提示块保留 Obsidian 的原生交互。
+Markdown 解析以及列表、嵌套引用和代码块的回车行为仍由 Obsidian 控制。当前编辑位置的语法标记和复杂嵌套块可能与 Typora 有差异。`> [!tip]` 等提示块保留 Obsidian 的原生交互。
 
 ## Privacy and license / 隐私与许可
 

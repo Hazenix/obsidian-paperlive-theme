@@ -156,6 +156,86 @@ function pressReturn(view, options = {}) {
   return event.defaultPrevented;
 }
 
+// 从笔记摘取原有的整行，不在仓库中保存正文、文件名或路径。
+if (localNotes?.length) test("existing quotes split, rejoin and keep structural keys native", async t => {
+  const { undo, cursorCharBackward, cursorCharForward, deleteCharBackward } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    const lines = readFileSync(path, "utf8").split(/\r?\n/);
+    for (const [index, line] of lines.entries()) {
+      if (!line.startsWith(">")) continue;
+      const start = /^> {0,2}(?=\p{Script=Han}{4})/u.exec(line);
+      if (start && !lines[index - 1]?.startsWith(">") && !line.includes("|")) {
+        samples.set(start[0].length, line);
+      }
+      if (/^> [-*+] \S/.test(line)) samples.set("list", line);
+      if (/^> #{1,6} \S/.test(line)) samples.set("heading", line);
+      if (/^> \[!/.test(line) && /^> \S/.test(lines[index + 1])) {
+        samples.set("callout", lines.slice(index, index + 2).join("\n"));
+      }
+      if (/^> \|.*\|$/.test(line)) samples.set("table", line);
+    }
+  }
+  if (!samples.size) return t.skip("No quoted text found");
+  for (const [kind, doc] of samples) await t.test("quote " + kind, t => {
+    const view = mountEditor(t, doc);
+    const move = anchor => view.dispatch({ selection: { anchor } });
+    move(doc.length);
+    if (typeof kind === "string") {
+      assert.ok(!pressReturn(view) && !pressReturn(view, { shiftKey: true }));
+      return;
+    }
+    move(0);
+    assert.ok(!pressReturn(view));
+    for (const anchor of [kind + 2, doc.length]) {
+      for (const shiftKey of [false, true]) {
+        move(anchor);
+        assert.ok(pressReturn(view, { shiftKey }));
+        const inserted = shiftKey ? "\n> " : "\n>\n> ";
+        assert.ok(view.state.doc.toString() === doc.slice(0, anchor) + inserted + doc.slice(anchor));
+        assert.equal(view.contentDOM.querySelectorAll(".paperlive-space-quoted").length, shiftKey ? 0 : 1);
+        assert.ok(cursorCharBackward(view));
+        assert.equal(view.state.selection.main.head, anchor);
+        assert.ok(cursorCharForward(view));
+        assert.equal(view.state.selection.main.head, anchor + inserted.length);
+        assert.ok(deleteCharBackward(view));
+        assert.ok(view.state.doc.toString() === doc);
+        assert.ok(undo(view) && undo(view));
+        assert.ok(view.state.doc.toString() === doc);
+      }
+    }
+    move(doc.length);
+    for (let count = 0; count < 3; count++) assert.ok(pressReturn(view, { shiftKey: true }));
+    assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, 4);
+    assert.equal(view.contentDOM.querySelectorAll(".paperlive-space-quoted").length, 0);
+  });
+});
+
+if (localNotes?.length) test("Enter inside an existing underline preserves the formatting on both sides", async t => {
+  const { deleteCharBackward } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+      const match = /^(> )?<u>\p{Script=Han}{4}[^<>|]*<\/u>/u.exec(line);
+      if (match) samples.set(match[1] ?? "", line);
+    }
+  }
+  if (!samples.size) return t.skip("No underlined paragraph found");
+  for (const [prefix, doc] of samples) await t.test(prefix ? "quote" : "body", t => {
+    const view = mountEditor(t, doc);
+    const anchor = prefix.length + 5;
+    for (const shiftKey of [false, true]) {
+      view.dispatch({ selection: { anchor } });
+      assert.ok(pressReturn(view, { shiftKey }));
+      const gap = (shiftKey ? "" : "\n" + prefix.trim()) + "\n" + prefix;
+      assert.ok(view.state.doc.toString() === doc.slice(0, anchor) + "</u>" + gap + "<u>" + doc.slice(anchor));
+      assert.ok(deleteCharBackward(view));
+      assert.ok(view.state.doc.toString() === doc);
+      assert.equal(view.state.selection.main.head, anchor);
+    }
+  });
+});
+
 test("Enter splits a paragraph in one undo step, Shift+Enter keeps the same paragraph", t => {
   const { undo, redo, deleteCharBackward } = require("@codemirror/commands");
   const view = mountEditor(t, "甲乙");

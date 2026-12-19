@@ -3,6 +3,8 @@ const { MapMode, Prec, StateEffect, StateField } = require("@codemirror/state");
 const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
 
 const quotedListMarker = Decoration.mark({ class: "typora-quote-list-marker" });
+const quotedListLine = Decoration.line({ class: "paperlive-quote-item" });
+const quotedListIndent = Decoration.mark({ class: "paperlive-quote-indent" });
 const quotedListPattern = /^(?:[ \t]{0,3}>[ \t]*)+[ \t]*[-+*](?=[ \t]|$)/;
 const quotedHeadingPattern = /^(?:[ \t]{0,3}>[ \t]*)+([#]{1,6})(?=[ \t])/;
 const quotedTableLinePattern = /^([ \t]{0,3}(?:>[ \t]*)+)(\|.*\|)[ \t]*$/;
@@ -715,8 +717,7 @@ class ParagraphGap extends WidgetType {
 }
 const paragraphGap = Decoration.replace({ block: true, widget: new ParagraphGap(), paragraphGap: true });
 
-// 块与块之间的空行不是正文中的双换行。尤其不能用 atomicRanges 把表格边界、
-// 引用前缀和正文一起删除。方向键可跨过控件，直接定位到这行则还原完整编辑行。
+// 跨块的空行只提供显示间距，不把表格、列表等边界并入退格范围。
 class BlockSpace extends WidgetType {
   constructor(kind, quoted) {
     super();
@@ -747,7 +748,10 @@ function blockSpace(lines, index, inCallout) {
     if (inCallout || line.trim() !== ">" || !quoteMarker.test(before) || !quoteMarker.test(after)) return null;
     before = before.replace(quoteMarker, "");
     after = after.replace(quoteMarker, "");
-    if (!before.trim() || !after.trim() || quoteMarker.test(before) || quoteMarker.test(after)) return null;
+    // 新段暂时只有引用前缀。保留左右段距，光标所在的空段仍有完整行高。
+    if (quoteMarker.test(before) || quoteMarker.test(after)) return null;
+    // 在段首回车时，先遇到空的可编辑段「> 」，再遇到分隔行「>」。
+    if (line.endsWith(" ") && /^ {0,3}>$/.test(lines[index + 1])) return null;
   } else if (line || (!before.trim() && !after.trim())) {
     return null;
   }
@@ -775,11 +779,24 @@ function mapSoftReturns(previous, transaction) {
   return breaks;
 }
 
-// 仅接管普通正文。列表续写、引用前缀、表格、缩进和其他块的快捷键交还给 Obsidian。
+const leadingUnderline = /^<u>[^<>]+<\/u>/i;
+
+// 下划线在每个新段内独立闭合。左右键及退格一起跨过一对相邻的结束和起始标签。
+function textBoundary(before, after, from, to) {
+  if (before.endsWith("</u>") && leadingUnderline.exec(before)?.[0] === before &&
+      after.startsWith("<u>") && leadingUnderline.test(after)) {
+    return paragraphBoundary.range(from - 4, to + 3);
+  }
+  return paragraphBoundary.range(from, to);
+}
+
+// 双链的别名分隔符不属于表格。只放行能确定是行内格式的 HTML。
 function isBodyLine(line) {
   if (!line) return true;
-  if (/^(?:\s|>|#{1,6}(?:\s|$)|[-+*](?:\s|$)|\d+[.)](?:\s|$)|\$\$|\\\[|\\\]|!\[|<|\[.+?\]:)/.test(line)) return false;
-  return !line.includes("|") && !/^(?:[-=_*]\s*){3,}$/.test(line);
+  if (/^(?:\s|>|#{1,6}(?:\s|$)|[-+*](?:\s|$)|\d+[.)](?:\s|$)|\$\$|\\\[|\\\]|!\[|\[.+?\]:)/.test(line)) return false;
+  if (line.startsWith("<") && !leadingUnderline.test(line)) return false;
+  if (line.includes("|") && line.replace(/\[\[[^\[\]]+\]\]/g, "").includes("|")) return false;
+  return !/^(?:[-=_*]\s*){3,}$/.test(line);
 }
 
 function handleReturn(event, view, field) {
@@ -790,15 +807,26 @@ function handleReturn(event, view, field) {
   if (!index || state.readOnly || !state.facet(EditorView.editable) || state.selection.ranges.length !== 1) return false;
   const { from, to } = state.selection.main;
   const line = state.doc.lineAt(from);
-  if (to > line.to || !index.body[line.number - 1]) return false;
+  const prefixLength = index.quotedText[line.number - 1];
+  if (to > line.to || from < line.from + prefixLength || (!prefixLength && !index.body[line.number - 1])) return false;
   if (event.target.closest(".cm-content") !== contentDOM || view.dom.closest(".cm-table-widget, .cm-embed-block, .callout") ||
       contentDOM.ownerDocument.querySelector(".suggestion-container, .cm-tooltip-autocomplete")) return false;
 
-  const insert = event.shiftKey ? "\n" : "\n\n";
+  // 每一行都保留引用前缀，段落之间另加一个只有 > 的分隔行。前缀本身始终可以编辑。
+  const prefix = line.text.slice(0, prefixLength).trimEnd();
+  if (prefix && !event.shiftKey && line.text.length === prefixLength) return false;
+  const nextLine = prefix ? "\n" + prefix + " " : "\n";
+  let insert = event.shiftKey ? nextLine : "\n" + prefix + nextLine;
+  // Markdown 的段落不能共用一对行内 HTML 标签。
+  const underline = leadingUnderline.exec(line.text.slice(prefixLength));
+  const start = line.from + prefixLength;
+  if (underline && from > start + 3 && to < start + underline[0].length - 4) {
+    insert = "</u>" + insert + "<u>";
+  }
   view.dispatch({
     changes: { from, to, insert },
     selection: { anchor: from + insert.length },
-    effects: event.shiftKey ? softReturn.of(from) : [],
+    effects: event.shiftKey ? softReturn.of(from + insert.indexOf("\n")) : [],
     scrollIntoView: true,
     userEvent: "input",
   });
@@ -876,19 +904,25 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   const text = doc.toString();
   const lines = text.split("\n");
   const body = new Uint8Array(lines.length);
+  const quotedText = new Uint8Array(lines.length);
   const sections = codeSections(lines);
   const blocks = indexBlocks(lines, sections);
   const formulas = findMath(text, sections);
   let formulaIndex = 0;
   let inCallout = false;
+  let inQuotedList = false;
   let lastSeparator = -2;
   let start = 0;
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
     const from = start;
     start += line.length + 1;
-    if (!quoteMarker.test(line)) inCallout = false;
+    const quote = quoteMarker.exec(line);
+    if (!quote) inCallout = false;
     else if (/^ {0,3}>\s*\[![^\]]+\]/.test(line)) inCallout = true;
+    const content = quote && !inCallout ? line.slice(quote[0].length) : "";
+    if (!content.trim() || quoteMarker.test(content)) inQuotedList = false;
+    else if (listItem.test(content)) inQuotedList = true;
     const section = sections.get(index);
     if (section) {
       if (section.preview) {
@@ -915,14 +949,19 @@ function indexDocument(doc, plugin, notePath, softReturns) {
       continue;
     }
     body[index] = Number(isBodyLine(line));
+    if (quote && !inCallout && !inQuotedList) {
+      // 兼容 >正文 和 >  正文。更多缩进可能是代码或列表续行。
+      const paragraph = content.replace(/^ /, "");
+      if (isBodyLine(paragraph)) quotedText[index] = quote[0].length;
+    }
     if (!line.trim() || /^(?:[ \t]*>)+[ \t]*$/.test(line)) {
-      const soft = softReturns.has(from - 1) || softReturns.has(from);
+      const soft = softReturns.has(from - 1) || softReturns.has(from + line.length);
       // 连续空行里，块间距和段间距共用同一个限制。每两个间距之间必须留一行给光标。
       const canSpace = !soft && index > lastSeparator + 1;
       if (!line && body[index - 1] && index + 1 < lines.length && isBodyLine(lines[index + 1]) && canSpace) {
         // 每对换行只合并一次。其余空行可以正常输入，退格和左右键一次跨过完整的分隔符。
         body[index] = 0;
-        boundaries.push(paragraphBoundary.range(from - 1, from + 1));
+        boundaries.push(textBoundary(lines[index - 1], lines[index + 1], from - 1, from + 1));
         decorations.push(paragraphGap.range(from));
         lastSeparator = index;
       } else {
@@ -933,7 +972,20 @@ function indexDocument(doc, plugin, notePath, softReturns) {
           lastSeparator = index;
         }
       }
-      continue;
+      if (!quotedText[index] || lastSeparator === index) continue;
+    }
+
+    // 只跨过同层普通引用之间的换行和标记。向左、向右和退格都一步到达相邻正文，
+    // 保留额外的空格，不跨进列表、表格、提示块或更深一层引用。
+    if (quotedText[index]) {
+      const previous = lastSeparator === index - 1 && quotedText[index - 1] ? index - 2 : index - 1;
+      if (quotedText[previous] && lines[previous].indexOf(">") === line.indexOf(">")) {
+        const end = previous === index - 1 ? from - 1 : from - 2 - lines[index - 1].length;
+        boundaries.push(textBoundary(lines[previous].slice(quotedText[previous]), content, end, from + quotedText[index]));
+      }
+      if (!content.trim()) continue;
+    } else if (body[index - 1] && line.startsWith("<u>") && lines[index - 1].endsWith("</u>")) {
+      boundaries.push(textBoundary(lines[index - 1], line, from - 1, from));
     }
 
     const table = line.includes(">") && line.includes("|") && getQuotedTable(doc, index + 1);
@@ -980,7 +1032,12 @@ function indexDocument(doc, plugin, notePath, softReturns) {
     const match = quotedListPattern.exec(line);
     if (match) {
       const markerFrom = from + match[0].length - 1;
-      decorations.push(quotedListMarker.range(markerFrom, markerFrom + 1));
+      const simple = !inCallout && /^> [-+*] \S/.test(line);
+      if (simple) decorations.push(quotedListLine.range(from));
+      decorations.push(quotedListMarker.range(markerFrom, markerFrom + (simple ? 2 : 1)));
+    } else if (inQuotedList && /^>   \S/.test(line) && !heading) {
+      decorations.push(quotedListLine.range(from));
+      decorations.push(quotedListIndent.range(from + 2, from + 4));
     }
     while (formulaIndex < formulas.length && formulas[formulaIndex].from < start) {
       const formula = formulas[formulaIndex++];
@@ -994,7 +1051,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
       }).range(formula.from, formula.to));
     }
   }
-  return { decorations: Decoration.set(decorations, true), boundaries: Decoration.set(boundaries), body, softReturns };
+  return { decorations: Decoration.set(decorations, true), boundaries: Decoration.set(boundaries), body, quotedText, softReturns };
 }
 
 function showSelection(index, selection) {

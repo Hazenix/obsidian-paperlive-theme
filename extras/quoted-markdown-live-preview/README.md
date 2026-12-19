@@ -10,6 +10,9 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | --- | --- |
 | 正文中按 Enter | 另起一段，写入两个换行符，上下键直接跨过段间留白 |
 | 正文中按 Shift+Enter | 在段内换行，写入一个换行符，保持正常行高 |
+| 单层引用的正文中按 Enter | 在引用内另起一段，中间自动留一行 `>` |
+| 单层引用的正文中按 Shift+Enter | 直接续写下一行，自动保留 `> ` 前缀 |
+| 普通引用的下一行开头按退格 | 合并两行，同时移除多余的引用标记 |
 | 点击 `\(…\)` 或 `\[…\]` 公式 | 编辑该处 TeX，移开光标后恢复排版 |
 | 编辑独占多行的 `\[…\]` 公式 | 在源码下同步预览结果，离开后只显示排版结果 |
 | 点击引用里的代码 | 光标进入对应源码行，保留缩进和代码里的大于号 |
@@ -20,9 +23,13 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | Esc | 取消当前格的修改 |
 | Option / Alt + 单击引用表格 | 展开整张表的 Markdown，可调整列对齐或增减行列 |
 
-In ordinary Live Preview text, Enter starts a paragraph and Shift+Enter adds a single line break. Two consecutive soft breaks produce the same Markdown as a paragraph break. The editor remembers the difference during editing. Reopening the file shows a paragraph break.
+In Live Preview, Enter starts a paragraph and Shift+Enter adds a single line break. Both keys continue plain text in single-level blockquotes. Backspace at the start of the next quoted line joins the text in one step. On an empty quoted line, Enter uses Obsidian's built-in behavior.
 
-正文换行只在实时阅览中生效。输入法选字、列表续写、引用、代码块和普通表格沿用 Obsidian 的按键行为。连按两次 Shift+Enter 和按一次 Enter 写入的 Markdown 相同。编辑期间插件会记住两次换行，重新打开笔记后按段落显示。笔记中不会添加隐藏字符。
+正文换行只在实时阅览中生效。空引用行上的 Enter、输入法选字、列表续写、嵌套引用、提示块、代码块和普通表格沿用 Obsidian 的按键行为。引用中的长列表项折行时，后续文字与首行正文对齐。
+
+Two soft breaks can look like a paragraph break in saved Markdown. The editor remembers them during editing without adding hidden characters. Reopening the file can restore paragraph spacing.
+
+连续两次段内换行写入文件后可能与分段相同。编辑期间插件会记住两次换行，不会向笔记添加隐藏字符。重新打开笔记后可能按段落显示。
 
 Click a formula to edit TeX. Click a quoted table cell to edit its Markdown. Shift+Enter inserts a line break in the cell. Enter or blur commits the change, Tab and Shift+Tab move between cells, and Escape cancels. Option/Alt-click opens the table source. Normal tables keep Obsidian's native editor.
 
