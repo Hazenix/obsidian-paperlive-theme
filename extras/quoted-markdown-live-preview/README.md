@@ -16,7 +16,8 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 按上下键经过 Markdown 链接 | 保持网址和文件路径收起，避免临时折行。点击链接文字或用左右键进入编辑 |
 | 点击 `\(…\)` 或 `\[…\]` 公式 | 编辑该处 TeX，移开光标后恢复排版 |
 | 编辑独占多行的 `\[…\]` 公式 | 在源码下同步预览结果，离开后只显示排版结果 |
-| 点击引用里的代码 | 光标进入对应源码行，保留缩进和代码里的大于号 |
+| 按上下键进出独立公式或引用代码块 | 进入首行或末行源码，跳过围栏。长行先走完折行，离开后恢复预览 |
+| 点击引用里的代码 | 按点击位置进入对应的行和列，保留缩进和代码里的大于号 |
 | 切到另一个分栏 | 收起原分栏中的公式、引用表格和代码源码，保留编辑位置 |
 | 点击引用表格的单元格 | 编辑该格的 Markdown，按 Enter 或移开焦点确认 |
 | 引用表格内按 Shift+Enter | 在单元格内换行。保存时新增的换行写为 `<br>`，不拆分表格行 |
@@ -30,6 +31,8 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 In Live Preview, Enter starts a paragraph and Shift+Enter adds a single line break. Both keys preserve the current quote depth. Backspace joins consecutive lines at the same depth in one step. On an empty quoted line, Enter uses Obsidian's built-in behavior.
 
 Moving up or down across a Markdown link keeps its destination folded. Click the label or move horizontally to edit the link.
+
+Use ↑ or ↓ to enter a standalone equation or quoted code block. The caret skips the opening and closing markers and follows wrapped lines. Click a character in quoted code to edit at that position.
 
 正文换行只在实时阅览中生效。空引用行上的 Enter、输入法选字、列表续写、提示块、代码块和普通表格沿用 Obsidian 的按键行为。引用中的编号列表和无序列表按层级缩进，长列表项折行时，后续文字与首行正文对齐。
 

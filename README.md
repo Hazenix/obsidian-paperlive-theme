@@ -54,9 +54,10 @@ The theme store installs only the CSS theme. Copy `main.js`, `manifest.json` and
 
 主题商店只安装主题。将[插件目录](extras/quoted-markdown-live-preview/)的 `main.js`、`manifest.json` 和 `styles.css` 复制到 `<知识库>/.obsidian/plugins/typora-quote-lists/`，在 **设置 → 第三方插件** 中启用 **Quoted Markdown Live Preview**。
 
-- Render `\(x\)` and `\[f(x)=wx+b\]` using Obsidian's MathJax. Click a formula to edit it. Moving the caret out restores the preview.
+- Render `\(x\)` and `\[f(x)=wx+b\]` using Obsidian's MathJax. Click a formula to edit it. Use ↑ and ↓ to enter and leave standalone equations and quoted code blocks.
 - Click a quoted table cell or use the arrow keys to enter the table. Use Tab to move, Cmd/Ctrl+Enter to insert a row, Enter to confirm, Escape to cancel and Option/Alt-click to edit the table source.
 - 插件用 Obsidian 自带的 MathJax 排版 `\(x\)` 和 `\[f(x)=wx+b\]`。点公式编辑，移开光标恢复预览。普通括号、代码、双链及原生提示块保留原有用途。
+- 按 ↑ 或 ↓ 可以直接进入独立公式或引用代码块的正文。长行折行后逐行移动，离开时恢复预览。也可以点击代码中要修改的位置。
 - 引用内的标题、列表、表格和多行公式可以直接预览。用方向键或点击进入引用表格，Tab 换格，⌘ Enter 或 Ctrl+Enter 在下方插入一行。Enter 确认，Esc 取消，按住 Option 或 Alt 点击可编辑表格源码。
 - 独占多行的公式按文档顺序居中编号。行内公式和写在同一行的 `\[ … \]` 不参与编号。手写的 `\tag` 会保留。
 

@@ -310,6 +310,62 @@ if (localNotes?.length) test("split quote prefixes and inline generic types keep
   t.skip("No quoted list with an underlined generic type found");
 });
 
+if (localNotes?.length) test("vertical arrows enter visible equations and quoted code in existing notes", async t => {
+  const samples = new Map();
+  for (const path of localNotes) {
+    const state = editor(readFileSync(path, "utf8"));
+    const { fences, spacing } = state.field(plugin.previewField).index;
+    for (const [first, fence] of fences) {
+      if (fence.step < 0) continue;
+      let last = first + 1;
+      while (last <= state.doc.lines && !fences.has(last)) last++;
+      const before = first - (spacing.has(first - 1) ? 2 : 1);
+      const after = last + (spacing.has(last + 1) ? 2 : 1);
+      if (before < 1 || after > state.doc.lines || fences.has(before) || fences.has(after)) continue;
+      const opening = state.doc.line(first).text;
+      const kind = /[`~]{3}/.test(opening) ? "quoted code" : !opening.includes(">") ? "equation" :
+        last > first + 2 ? "multi-line quoted equation" : "quoted equation";
+      if (samples.has(kind) || [before, after].some(n => state.doc.line(n).text.includes("|"))) continue;
+      const source = state.doc.sliceString(state.doc.line(before).from, state.doc.line(after).to);
+      samples.set(kind, { source, first: first - before + 1, last: last - before + 1 });
+    }
+  }
+  if (!samples.size) return t.skip("No standalone block between text lines");
+  for (const [kind, { source, first, last }] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, source);
+    const { doc } = view.state;
+    const cursor = () => doc.lineAt(view.state.selection.main.head).number;
+    const place = number => view.dispatch({ selection: { anchor: doc.line(number).to } });
+    const key = (key, options = {}) => !view.contentDOM.dispatchEvent(new document.defaultView.KeyboardEvent(
+      "keydown", { key, bubbles: true, cancelable: true, ...options }));
+    // jsdom 没有排版，只模拟行坐标。方向键、源码展开、选区和间距走真实的编辑器扩展。
+    view.coordsAtPos = pos => {
+      const line = doc.lineAt(pos);
+      return { top: 20 * line.number, bottom: 20 * line.number + 20, left: 8 * (pos - line.from) };
+    };
+    view.posAndSideAtCoords = ({ x, y }) => {
+      const line = doc.line(Math.floor(y / 20));
+      return { pos: Math.min(line.to, line.from + Math.round(x / 8)), assoc: 1 };
+    };
+    place(1);
+    for (const options of [{ shiftKey: true }, { altKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+      assert.ok(!key("ArrowDown", options));
+    }
+    assert.equal(cursor(), 1);
+    assert.ok(key("ArrowDown"));
+    assert.equal(cursor(), first + 1);
+    assert.ok(!pressReturn(view) && !pressReturn(view, { shiftKey: true }));
+    assert.ok(key("ArrowUp"));
+    assert.equal(view.state.selection.main.head, doc.line(1).to);
+    place(doc.lines);
+    assert.ok(key("ArrowUp"));
+    assert.equal(cursor(), last - 1);
+    assert.ok(key("ArrowDown"));
+    assert.equal(view.state.selection.main.head, doc.length);
+    assert.equal(view.state.doc.toString(), source);
+  });
+});
+
 if (localNotes?.length) test("quoted tables in existing notes keep keyboard navigation and row edits local", async t => {
   const { undo } = require("@codemirror/commands");
   const win = document.defaultView;

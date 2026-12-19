@@ -1,5 +1,5 @@
 const { editorInfoField, editorLivePreviewField, finishRenderMath, loadMathJax, loadPrism, MarkdownRenderer, Plugin, renderMath } = require("obsidian");
-const { MapMode, Prec, StateEffect, StateField } = require("@codemirror/state");
+const { EditorSelection, MapMode, Prec, StateEffect, StateField } = require("@codemirror/state");
 const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
 
 const quotedListMarker = Decoration.mark({ class: "typora-quote-list-marker" });
@@ -142,35 +142,65 @@ function cellEdge(input, last) {
   }
 }
 
-// 只跳过表格与相邻段落之间的一行留白。连续空行中仍有用户可编辑的行。
-function tableNeighbor(doc, number, step) {
-  const adjacent = number + step;
+// 只跨过插件实际收起的间距。连续空行和 Shift+Enter 产生的空行仍然可以停留。
+function blockNeighbor(doc, number, step, spacing) {
+  let adjacent = number + step;
+  if (spacing.has(adjacent)) adjacent += step;
   if (adjacent < 1 || adjacent > doc.lines) return null;
-  const line = doc.line(adjacent);
-  if (adjacent + step < 1 || adjacent + step > doc.lines ||
-      !/^(?:[ \t]*>)*[ \t]*$/.test(line.text)) return line;
-  return doc.line(adjacent + step);
+  return doc.line(adjacent);
 }
 
-function enterQuotedTable(view, down) {
+function moveToBlockLine(view, line, step, goal, entering) {
+  const prefix = (entering?.prefix ?? quoteMarker).exec(line.text)?.[0].length ?? 0;
+  const start = line.from + prefix;
+  const edge = step > 0 ? start : line.to;
+  function select(position, assoc) {
+    const cursor = EditorSelection.cursor(position, assoc, undefined, goal);
+    view.dispatch({ selection: EditorSelection.create([cursor]), scrollIntoView: true, userEvent: "select.keyboard" });
+  }
+  // 折叠时只有控件的位置。先展开，再按实际像素找首行或末行，不能按字符数猜中文或软折行的列。
+  if (entering) select(edge, step);
+  const row = view.coordsAtPos(edge, step);
+  const x = view.contentDOM.getBoundingClientRect().left + goal;
+  const point = row && { x, y: (row.top + row.bottom) / 2 };
+  // 折行处一个偏移对应两行。丢失 assoc 会使反向移动多跳一行。
+  const hit = point && (view.posAndSideAtCoords?.(point) ?? { pos: view.posAtCoords(point), assoc: -step });
+  const valid = hit?.pos != null && hit.pos >= line.from && hit.pos <= line.to;
+  const anchor = valid ? Math.max(start, hit.pos) : edge;
+  if (!entering || anchor !== edge) select(anchor, valid ? hit.assoc : step);
+  return true;
+}
+
+function moveAcrossBlock(view, index, down) {
   const { doc, selection } = view.state;
   if (!selection.main.empty || selection.ranges.length !== 1 || view.state.readOnly ||
-      !view.state.facet(EditorView.editable)) return false;
+      !view.state.facet(EditorView.editable) || view.dom.closest(".cm-table-widget, .cm-embed-block, .callout")) return false;
   const line = doc.lineAt(selection.main.head);
-  const adjacent = tableNeighbor(doc, line.number, down ? 1 : -1);
-  if (!adjacent || !quotedTableLinePattern.test(adjacent.text)) return false;
+  const step = down ? 1 : -1;
+  const adjacent = blockNeighbor(doc, line.number, step, index.spacing);
+  if (!adjacent) return false;
+  const fence = index.fences.get(adjacent.number);
+  if (!fence && !quotedTableLinePattern.test(adjacent.text)) return false;
+  // 长段落和代码先走完当前行的软折行，才允许进入或离开块。
+  const caret = view.coordsAtPos(selection.main.head, selection.main.assoc || step);
+  const edge = view.coordsAtPos(down ? line.to : line.from, -step);
+  if (!caret || !edge || caret.bottom <= edge.top || caret.top >= edge.bottom) return false;
+  // 从内部离开时，下一块也可能是公式或表格。
+  const target = fence?.step === -step ? blockNeighbor(doc, adjacent.number, step, index.spacing) : adjacent;
+  if (!target) return false;
+  const goal = selection.main.goalColumn ?? caret.left - view.contentDOM.getBoundingClientRect().left;
+  const entering = index.fences.get(target.number);
+  if (entering) return moveToBlockLine(view, doc.line(target.number + step), step, goal, entering);
+  if (!quotedTableLinePattern.test(target.text)) return moveToBlockLine(view, target, step, goal);
   for (const container of view.contentDOM.querySelectorAll(".typora-quote-table")) {
     const table = tableNavigation.get(container);
-    if (!table || (down ? table.first : table.last) !== adjacent.number) continue;
-    const caret = view.coordsAtPos(selection.main.head);
-    const edge = view.coordsAtPos(down ? line.to : line.from, down ? -1 : 1);
-    if (!caret || !edge || caret.bottom <= edge.top || caret.top >= edge.bottom) return false;
+    if (!table || (down ? table.first : table.last) !== target.number) continue;
     return table.enter(down, caret.left);
   }
   return false;
 }
 
-function enableTableEditing(view, container, start) {
+function enableTableEditing(view, container, start, field) {
   // 渲染公式时文档可能已被重新加载或切换，旧控件不要再查行号或接管焦点。
   if (!view.dom.contains(container) || start > view.state.doc.length) return;
   const table = container.querySelector("table");
@@ -281,11 +311,20 @@ function enableTableEditing(view, container, start) {
           const nextPointer = { offset: position - left, last: !down, entry: pointer?.entry };
           finish?.(true, { next: cells.indexOf(adjacent), nextPointer });
         } else {
-          const neighbor = tableNeighbor(doc, down ? last : first, step);
-          if (!neighbor || !doc.eq(view.state.doc)) return;
+          const preview = view.state.field(field, false)?.index;
+          if (!preview || !doc.eq(view.state.doc)) return;
+          const neighbor = blockNeighbor(doc, down ? last : first, step, preview.spacing);
+          if (!neighbor) return;
           event.preventDefault();
+          const entering = preview.fences.get(neighbor.number);
+          const goal = input.getBoundingClientRect().left - view.contentDOM.getBoundingClientRect().left;
           const back = pointer?.entry >= neighbor.from && pointer.entry <= neighbor.to;
           finish?.(true, { focus: false });
+          if (entering) {
+            moveToBlockLine(view, view.state.doc.line(neighbor.number + step), step, goal, entering);
+            view.focus();
+            return;
+          }
           const line = view.state.doc.line(neighbor.number);
           const prefix = /^(?:[ \t]*>[ \t]?)+/.exec(line.text)?.[0].length ?? 0;
           const anchor = back ? line.from + pointer.entry - neighbor.from : down ? line.from + prefix : line.to;
@@ -375,7 +414,7 @@ class QuotedTableWidget extends WidgetType {
     container.style.setProperty("--paperlive-quote-depth", this.indent.depth);
     void MarkdownRenderer.renderMarkdown(this.markdown, container, "", this.plugin)
       .then(() => renderFormulas(container, this.markdown))
-      .then(() => enableTableEditing(view, container, this.start))
+      .then(() => enableTableEditing(view, container, this.start, this.plugin.previewField))
       .catch(error => console.warn("Paperlive: quoted table rendering failed", error));
     return container;
   }
@@ -433,7 +472,7 @@ function displayBlock(lines, index, from) {
       if (!tex) return null;
       return {
         from, to, tex, display: true, block: true, quoted: depth > 0, lastIndex: next,
-        native: opening[2] === "$$",
+        native: opening[2] === "$$", depth,
         indent: /^\s*/.exec(opening[1])[0].length,
         editAt: from + lines[index].length + 1 + prefix.exec(lines[index + 1])[0].length,
       };
@@ -537,7 +576,9 @@ class QuotedCodeWidget extends WidgetType {
       if (event.button !== 0 || event.shiftKey || event.metaKey || event.ctrlKey) return;
       event.preventDefault();
       const row = spans.indexOf(event.target.closest(".paperlive-code-row"));
-      view.dispatch({ selection: { anchor: rows[Math.max(0, row)].at } });
+      const source = rows[Math.max(0, row)];
+      const column = row >= 0 ? pointerOffset(spans[row], event)?.before.length ?? 0 : 0;
+      view.dispatch({ selection: { anchor: source.at + Math.min(column, source.body.length) } });
       view.focus();
     });
     return container;
@@ -1217,6 +1258,14 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   const body = new Uint8Array(lines.length);
   const quotedText = new Uint32Array(lines.length);
   const linkLines = new Set();
+  const spacing = new Set();
+  const fences = new Map();
+  // 只索引插件折叠的两个边界。块内方向键、普通围栏和提示块仍交给编辑器。
+  function addFences(firstIndex, block) {
+    const prefix = quotePrefix(block.depth);
+    fences.set(firstIndex + 1, { step: 1, prefix });
+    fences.set(block.lastIndex + 1, { step: -1, prefix });
+  }
   const sections = codeSections(lines);
   const blocks = indexBlocks(lines, sections);
   const formulas = findMath(text, sections);
@@ -1256,6 +1305,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
     if (section) {
       listColumns.length = 0;
       if (section.preview) {
+        if (!inCallout) addFences(index, section);
         decorations.push(Decoration.replace({
           block: true,
           reveal: "quoted-code",
@@ -1269,6 +1319,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
     const math = blocks.get(index);
     if (math) {
       listColumns.length = 0;
+      if (!inCallout) addFences(index, math);
       decorations.push(Decoration.replace({
         block: true,
         inclusive: true,
@@ -1301,6 +1352,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         const space = canSpace && (!line || quote) && blockSpace(lines, index, inCallout, lists);
         if (space) {
           decorations.push(space.range(from, from + line.length));
+          spacing.add(index + 1);
           lastSeparator = index;
         }
       }
@@ -1391,7 +1443,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   }
   return {
     decorations: Decoration.set(decorations, true), boundaries: Decoration.set(boundaries),
-    outer: Decoration.set(outer, true), body, quotedText, linkLines, softReturns,
+    outer: Decoration.set(outer, true), body, quotedText, linkLines, softReturns, fences, spacing,
   };
 }
 
@@ -1483,6 +1535,7 @@ module.exports = class QuoteListLivePreview extends Plugin {
           value => value?.index.outer ?? Decoration.none)),
       ],
     });
+    this.previewField = field;
     this.registerEditorExtension([
       ViewPlugin.define(view => new WidgetPreview(view, this)),
       field,
@@ -1491,14 +1544,15 @@ module.exports = class QuoteListLivePreview extends Plugin {
         keydown(event, view) {
           if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !event.isComposing && !view.composing &&
               !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
-            if (view.state.field(field, false) && !event.defaultPrevented && event.keyCode !== 229 &&
-                event.target.closest(".cm-content") === view.contentDOM &&
-                !view.dom.ownerDocument.querySelector(".suggestion-container, .cm-tooltip-autocomplete") &&
-                enterQuotedTable(view, event.key === "ArrowDown")) return true;
             // 仅标记同一个按键触发的选区变化。补全菜单或文档边缘可能消耗本次按键。
             const start = view.state;
             verticalMoves.add(start);
             Promise.resolve().then(() => verticalMoves.delete(start));
+            const index = start.field(field, false)?.index;
+            if (index && !event.defaultPrevented && event.keyCode !== 229 &&
+                event.target.closest(".cm-content") === view.contentDOM &&
+                !view.dom.ownerDocument.querySelector(".suggestion-container, .cm-tooltip-autocomplete") &&
+                moveAcrossBlock(view, index, event.key === "ArrowDown")) return true;
           }
           return handleReturn(event, view, field);
         },
