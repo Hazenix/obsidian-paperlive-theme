@@ -319,6 +319,12 @@
   cursor: text;
 }
 
+/* 宿主可能把预览放在结束行内或紧随其后。只隐藏该行的原生公式，保留下方去掉引用标记的预览。 */
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-quoted-math-end :is(.cm-embed-block, .math-block, .hmd-fold-math),
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-quoted-math-end + .cm-embed-block:has(.math-block) {
+  display: none;
+}
+
 .paperlive-math {
   font-family: var(--font-text);
   font-size: var(--paperlive-math-scale, 1em);

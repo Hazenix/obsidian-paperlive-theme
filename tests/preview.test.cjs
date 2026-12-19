@@ -380,11 +380,22 @@ if (localNotes?.length) test("vertical arrows enter visible equations and quoted
       assert.ok(!key("ArrowDown", options));
     }
     assert.equal(cursor(), 1);
+    const equation = widgets(view.state, "quoted-math")[0]?.formula;
     assert.ok(key("ArrowDown"));
     assert.equal(cursor(), first + 1);
+    if (equation) {
+      const previews = widgets(view.state, "math-preview");
+      assert.equal(previews.length, 1);
+      assert.equal(previews[0].formula.tex, equation.tex);
+      assert.equal(previews[0].formula.number, equation.number);
+      assert.equal(view.contentDOM.querySelectorAll(".paperlive-quoted-math-end").length, Number(equation.native));
+      assert.equal(view.contentDOM.querySelectorAll(".paperlive-quote-prefix").length, last - first + 1);
+    }
     assert.ok(!pressReturn(view) && !pressReturn(view, { shiftKey: true }));
     assert.ok(key("ArrowUp"));
     assert.equal(view.state.selection.main.head, doc.line(1).to);
+    assert.equal(widgets(view.state, "math-preview").length, 0);
+    assert.equal(view.contentDOM.querySelector(".paperlive-quoted-math-end"), null);
     place(doc.lines);
     assert.ok(key("ArrowUp"));
     assert.equal(cursor(), last - 1);
@@ -851,8 +862,9 @@ test("a mounted CodeMirror editor shows numbered math, editing and undo preserve
   assert.equal(undo(view), true);
   assert.equal(view.state.doc.toString(), doc);
   view.dispatch({ selection: { anchor: doc.indexOf("t>0") } });
-  assert.equal(view.dom.querySelectorAll("[data-paperlive-number]").length, 1);
-  assert.equal(view.dom.querySelector("[data-paperlive-number]").dataset.paperliveNumber, "2");
+  // 引用公式在编辑中也保留编号。只移除行首的引用符，比较运算符照常传给 MathJax。
+  assert.deepEqual([...view.dom.querySelectorAll("[data-paperlive-number]")].map(el => el.dataset.paperliveNumber), ["1", "2"]);
+  assert.equal(view.dom.querySelector('[data-paperlive-number="1"] mjx-container').textContent, "t>0");
   const position = doc.indexOf("wx+b");
   view.dispatch({ selection: { anchor: position } });
   const output = () => view.dom.querySelector('[data-paperlive-number="2"] mjx-container')?.textContent;

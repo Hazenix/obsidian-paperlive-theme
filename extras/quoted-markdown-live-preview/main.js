@@ -1481,19 +1481,31 @@ function linkAtCaret(state, index) {
   return [];
 }
 
+const quotedMathEnd = Decoration.line({ class: "paperlive-quoted-math-end" });
+
 function showSelection(index, selection, add) {
   const { main } = selection;
   if (selection.ranges.length === 1 && main.empty) {
     index.between(main.head, main.head, (from, to, decoration) => {
       const widget = decoration.spec.widget;
-      // 原生 $$ 已有编辑预览。补上反斜杠公式编辑时的实时排版，光标仍在原始文本中。
-      if (widget?.formula?.block && !widget.formula.native) {
-        add.push(Decoration.widget({ widget, block: true, side: 1, reveal: "math-preview" }).range(to));
+      const formula = widget?.formula;
+      if (!formula?.block || (formula.native && !formula.quoted)) return;
+      // 引用里的 $$ 会把每一行的 > 也传给原生预览。复用去掉引用前缀的 TeX，
+      // 仅标记当前公式的结束行，保留正文中的比较运算符和其他公式的原生预览。
+      if (formula.quoted) {
+        const prefix = quotePrefix(formula.depth);
+        let position = from;
+        for (const line of widget.source.split("\n")) {
+          decorateQuote(add, position, prefix.exec(line)[0], formula.depth, null, true, widget.indent.lists);
+          if (position + line.length === to && formula.native) add.push(quotedMathEnd.range(position));
+          position += line.length + 1;
+        }
       }
+      add.push(Decoration.widget({ widget, block: true, side: 1, reveal: "math-preview" }).range(to));
     });
   }
   return index.update({
-    add,
+    add, sort: true,
     filterFrom: selection.ranges[0].from,
     filterTo: selection.ranges[selection.ranges.length - 1].to,
     filter(from, to, decoration) {
