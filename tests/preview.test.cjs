@@ -612,6 +612,54 @@ if (localNotes?.length) test("nested tables in existing notes keep keyboard navi
     assert.equal(key("z", { metaKey: true }), true);
     key("Escape");
     assert.equal(tools(), null);
+    // 表格仍取自原文。jsdom 只补充拖动需要的边界，分隔行和引用前缀均通过源码断言核对。
+    const drag = (axis, cancel = false) => {
+      const table = findTable();
+      const height = table.rows.length * 30;
+      const bounds = () => new win.DOMRect(0, 0, columns * 100, height);
+      table.getBoundingClientRect = bounds;
+      view.scrollDOM.getBoundingClientRect = bounds;
+      const container = table.closest(".typora-quote-table");
+      container.getBoundingClientRect = bounds;
+      // jsdom 的合成事件没有系统指针，后续事件直接派发给捕获目标。
+      container.setPointerCapture = () => {};
+      for (const row of table.rows) {
+        row.getBoundingClientRect = () => new win.DOMRect(0, row.rowIndex * 30, columns * 100, 30);
+        for (const cell of row.cells) {
+          cell.getBoundingClientRect = () => new win.DOMRect(cell.cellIndex * 100, row.rowIndex * 30, 100, 30);
+        }
+      }
+      const pointer = (target, type, clientX, clientY) => target.dispatchEvent(new win.MouseEvent(
+        type, { clientX, clientY, button: 0, cancelable: true, bubbles: true }));
+      const byRow = axis === "row";
+      const start = table.rows[byRow ? 1 : 0].cells[0];
+      const end = byRow ? [8, height - 4] : [columns * 100 - 4, 10];
+      pointer(start, "pointerdown", byRow ? 2 : 50, byRow ? 40 : 2);
+      pointer(container, "pointermove", ...end);
+      assert.ok(document.querySelector(".paperlive-table-drop:not([hidden])"));
+      if (cancel) document.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape" }));
+      pointer(container, "pointerup", ...end);
+      assert.equal(document.querySelector(".paperlive-table-drop"), null);
+    };
+    drag("row", true);
+    assert.ok(view.state.doc.eq(before));
+    drag("row");
+    await painted();
+    assert.equal(view.state.doc.line(first + count - 1).text, before.line(first + 2).text);
+    assert.equal(view.state.doc.line(first + 1).text, before.line(first + 1).text);
+    assert.ok(undo(view));
+    await painted();
+    assert.ok(view.state.doc.eq(before));
+    open(1, 0);
+    drag("column");
+    await painted();
+    assertPosition(1, columns - 1);
+    for (let i = first; i < first + count; i++) {
+      const parts = before.line(i).text.split(/(?<!\\)\|/);
+      parts.splice(columns, 0, parts.splice(1, 1)[0]);
+      assert.ok(view.state.doc.line(i).text === parts.join("|"));
+    }
+    await revert();
     // 用原表头和末行验证插入位置。整次操作（包括本格的改动）只需撤销一次。
     for (const header of [true, false]) {
       const row = header ? 0 : count - 2;

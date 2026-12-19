@@ -41,13 +41,20 @@ function columnAlignment(marker) {
   return marker.endsWith(":") ? "right" : "";
 }
 
+function movedIndex(index, from, to) {
+  if (index === from) return to;
+  if (from < index && index <= to) return index - 1;
+  if (to <= index && index < from) return index + 1;
+  return index;
+}
+
 // DOM 的表头为第 0 行，Markdown 在表头之后另有一行对齐标记。
 // 保留原始单元格、缩进和行尾空格。只在结构操作时读取整张表。
 function tableChange(doc, first, last, draft, action) {
   const lines = [];
   for (let number = first; number <= last; number++) {
     const line = doc.line(number);
-    const text = draft.from >= line.from && draft.to <= line.to ?
+    const text = draft && draft.from >= line.from && draft.to <= line.to ?
       line.text.slice(0, draft.from - line.from) + draft.insert + line.text.slice(draft.to - line.from) : line.text;
     const pipes = cellPipes(text);
     if (pipes.length < 2) return null;
@@ -67,6 +74,17 @@ function tableChange(doc, first, last, draft, action) {
       return (alignment === "left" || alignment === "center" ? ":" : "") + dashes +
         (alignment === "right" || alignment === "center" ? ":" : "");
     });
+  } else if (action.type === "move") {
+    const { axis, from, to } = action;
+    if (axis === "row") {
+      if (Math.min(from, to) < 1 || Math.max(from, to) >= rows) return null;
+      lines.splice(to + 1, 0, lines.splice(from + 1, 1)[0]);
+    } else {
+      // 同步移动分隔行中的冒号。缺列的表格不能用 DOM 自动补出的空格覆盖源码。
+      if (Math.min(from, to) < 0 || Math.max(from, to) >= columns ||
+          lines.some(line => line.cells.length !== columns)) return null;
+      for (const { cells } of lines) cells.splice(to, 0, cells.splice(from, 1)[0]);
+    }
   } else if (action.type === "remove") {
     if (action.row < 1 || action.row >= rows || rows <= 2) return null;
     lines.splice(action.row + 1, 1);
@@ -429,6 +447,135 @@ function tableTools(view, table, input, separator, row, column, apply) {
   };
 }
 
+// 只在表格外沿拖动。正文区的单击、文字选择和触屏滚动保持原有行为。
+function tableDrag(view, container, table, apply) {
+  const doc = container.ownerDocument;
+  const win = doc.defaultView;
+  let hover, drag;
+  function clearHover() {
+    hover?.removeAttribute("data-paperlive-grip");
+    hover = null;
+  }
+  function handle(event) {
+    if (event.pointerType === "touch" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey ||
+        view.state.readOnly || !view.state.facet(EditorView.editable)) return null;
+    const cell = event.target.closest("td, th");
+    if (!cell || cell.closest("table") !== table) return null;
+    const row = cell.parentElement.rowIndex;
+    const rect = cell.getBoundingClientRect();
+    if (row === 0 && event.clientY - rect.top <= 5 && table.rows[0].cells.length > 1) {
+      return { cell, axis: "column", from: cell.cellIndex };
+    }
+    if (cell.cellIndex === 0 && row > 0 && event.clientX - rect.left <= 6 && table.rows.length > 2) {
+      return { cell, axis: "row", from: row };
+    }
+    return null;
+  }
+  function cancel() {
+    clearHover();
+    if (!drag) return;
+    const { marker, id } = drag;
+    if (drag.frame) win.cancelAnimationFrame(drag.frame);
+    drag = null;
+    marker.remove();
+    doc.removeEventListener("keydown", escape, true);
+    if (container.hasPointerCapture?.(id)) container.releasePointerCapture(id);
+  }
+  function escape(event) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancel();
+  }
+  function track(event) {
+    const { axis, from, marker } = drag;
+    const row = axis === "row";
+    const rect = table.getBoundingClientRect();
+    const bounds = view.scrollDOM.getBoundingClientRect();
+    const items = row ? table.rows : table.rows[0].cells;
+    const coord = row ? event.clientY : event.clientX;
+    const side = row ? "top" : "left", end = row ? "bottom" : "right";
+    // 横向滚动由表格容器处理，纵向滚动由笔记处理。只有贴近可见边缘时才滚动。
+    const scroller = row ? view.scrollDOM : container;
+    const area = row ? bounds : container.getBoundingClientRect();
+    const property = row ? "scrollTop" : "scrollLeft";
+    const direction = coord < area[side] + 32 ? -1 : coord > area[end] - 32 ? 1 : 0;
+    const available = direction < 0 ? rect[side] < area[side] : rect[end] > area[end];
+    if (drag.frame) win.cancelAnimationFrame(drag.frame);
+    if (direction && available) {
+      drag.frame = win.requestAnimationFrame(() => {
+        const before = scroller[property];
+        scroller[property] += direction * 14;
+        if (drag && before !== scroller[property]) track(event);
+      });
+    }
+    const first = row ? 1 : 0;
+    // 按行或列的中线定位。只测二分查找经过的几个边界，避免拖动时逐行触发布局。
+    let low = first, high = items.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      const box = items[mid].getBoundingClientRect();
+      if (coord < (box[side] + box[end]) / 2) high = mid;
+      else low = mid + 1;
+    }
+    drag.to = low > from ? low - 1 : low;
+    const position = low === items.length ? rect[end] : items[low].getBoundingClientRect()[side];
+    marker.hidden = drag.to === from || position < area[side] || position > area[end];
+    const left = Math.max(bounds.left, rect.left), top = Math.max(bounds.top, rect.top);
+    marker.style.left = (row ? left : position - 1) + "px";
+    marker.style.top = (row ? position - 1 : top) + "px";
+    marker.style.width = (row ? Math.min(bounds.right, rect.right) - left : 2) + "px";
+    marker.style.height = (row ? 2 : Math.min(bounds.bottom, rect.bottom) - top) + "px";
+  }
+  container.addEventListener("pointermove", event => {
+    if (drag) {
+      if (event.pointerId === drag.id) track(event);
+      return;
+    }
+    const grip = handle(event);
+    if (hover === grip?.cell) return;
+    clearHover();
+    if (grip) {
+      hover = grip.cell;
+      hover.dataset.paperliveGrip = grip.axis;
+    }
+  });
+  container.addEventListener("pointerleave", clearHover);
+  container.addEventListener("pointerdown", event => {
+    if (drag || event.button !== 0 || event.defaultPrevented) return;
+    const grip = handle(event);
+    if (!grip) return;
+    // 快速切换窗口时指针可能已经失效。拿到捕获权后再创建指示线和监听器。
+    try {
+      container.setPointerCapture?.(event.pointerId);
+    } catch (error) {
+      if (error.name === "NotFoundError") return;
+      throw error;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const marker = doc.createElement("div");
+    marker.className = "paperlive-table-drop";
+    marker.hidden = true;
+    doc.body.append(marker);
+    drag = { ...grip, id: event.pointerId, source: view.state.doc, marker, to: grip.from };
+    doc.addEventListener("keydown", escape, true);
+  });
+  container.addEventListener("pointerup", event => {
+    if (!drag || drag.id !== event.pointerId) return;
+    const { from, to, axis, source } = drag;
+    const rect = table.getBoundingClientRect();
+    const inside = event.clientX >= rect.left - 8 && event.clientX <= rect.right + 8 &&
+      event.clientY >= rect.top - 8 && event.clientY <= rect.bottom + 8;
+    cancel();
+    if (inside && source === view.state.doc && from !== to && view.dom.contains(container) && !view.state.readOnly &&
+        view.state.facet(EditorView.editable)) apply({ type: "move", axis, from, to });
+  });
+  container.addEventListener("pointercancel", cancel);
+  container.addEventListener("lostpointercapture", cancel);
+  return cancel;
+}
+
 function enableTableEditing(view, container, start, field) {
   // 渲染公式时文档可能已被重新加载或切换，旧控件不要再查行号或接管焦点。
   if (!view.dom.contains(container) || start > view.state.doc.length) return;
@@ -440,11 +587,17 @@ function enableTableEditing(view, container, start, field) {
   if (last > view.state.doc.lines) return;
   sizeTableColumns(table);
   view.requestMeasure?.();
-  let finish, tools;
+  let finish, tools, editStructure;
+  const cancelDrag = tableDrag(view, container, table, action => {
+    if (finish) return editStructure(action);
+    const changes = tableChange(view.state.doc, first, last, null, action);
+    if (changes) view.dispatch({ changes, userEvent: "input.table" });
+  });
   tableNavigation.set(container, {
     first, last,
     destroy() {
       finish = null;
+      cancelDrag();
       tools?.destroy();
     },
     enter(down, x) {
@@ -500,6 +653,7 @@ function enableTableEditing(view, container, start, field) {
     finish = (save, { next, focus = true, nextPointer, insertRow = false, structure } = {}) => {
       if (!finish || !cell.contains(input)) return;
       finish = null;
+      editStructure = null;
       tools?.destroy();
       tools = null;
       // 点击、取消和外部同步都不能触发对旧偏移的写入。
@@ -545,11 +699,14 @@ function enableTableEditing(view, container, start, field) {
       if (!structure) return false;
       const newColumns = action.columns ?? headers.length;
       const newRows = action.rows ?? table.rows.length - Number(action.type === "remove");
-      const next = Math.min(row, newRows - 1) * newColumns + Math.min(column, newColumns - 1);
+      const nextRow = action.axis === "row" ? movedIndex(row, action.from, action.to) : Math.min(row, newRows - 1);
+      const nextColumn = action.axis === "column" ? movedIndex(column, action.from, action.to) : Math.min(column, newColumns - 1);
+      const next = nextRow * newColumns + nextColumn;
       const nextPointer = { caret: action.type === "remove" ? 0 : input.selectionStart };
       finish(true, { structure, next, nextPointer });
       return true;
     };
+    editStructure = changeTable;
     input.addEventListener("keydown", event => {
       event.stopPropagation();
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;

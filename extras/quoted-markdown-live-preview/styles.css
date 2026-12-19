@@ -236,6 +236,36 @@
   outline-offset: -1px;
 }
 
+/* 拖动手柄只在外边缘显示，不占用单元格的空间。 */
+.typora-quote-table [data-paperlive-grip] { position: relative; }
+.typora-quote-table [data-paperlive-grip]::after {
+  content: "";
+  position: absolute;
+  border-radius: 3px;
+  background: var(--text-muted);
+  pointer-events: none;
+}
+.typora-quote-table [data-paperlive-grip="row"] { cursor: ns-resize; }
+.typora-quote-table [data-paperlive-grip="column"] { cursor: ew-resize; }
+.typora-quote-table [data-paperlive-grip="row"]::after {
+  width: 4px;
+  height: 18px;
+  left: 1px;
+  top: calc(50% - 9px);
+}
+.typora-quote-table [data-paperlive-grip="column"]::after {
+  height: 4px;
+  width: 18px;
+  top: 1px;
+  left: calc(50% - 9px);
+}
+.paperlive-table-drop {
+  pointer-events: none;
+  position: fixed;
+  z-index: var(--layer-popover, 30);
+  background: var(--interactive-accent);
+}
+
 .typora-quote-table textarea.paperlive-cell-input {
   display: block;
   box-sizing: border-box;
