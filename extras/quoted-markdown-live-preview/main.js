@@ -7,7 +7,7 @@ const quotedNumber = Decoration.mark({ class: "paperlive-quote-number" });
 const listPadding = Decoration.mark({ class: "paperlive-list-padding" });
 const quotedListPattern = /^( *)([-+*]|\d{1,9}[.)])( +|$)/;
 const nestedQuotePrefix = Decoration.mark({ class: "paperlive-quote-prefix" });
-const quotedHeadingPattern = /^(?:[ \t]{0,3}>[ \t]*)+([#]{1,6})(?=[ \t])/;
+const quotedHeadingPattern = /^ {0,3}(#{1,6})[ \t]+/;
 const quotedTableLinePattern = /^([ \t]*(?:>[ \t]*)+)(\|.*\|)[ \t]*$/;
 const tableSeparatorPattern = /^\|(?:[ \t]*:?-{3,}:?[ \t]*\|)+$/;
 
@@ -1355,14 +1355,16 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         (body[index] || quotedText[index] || listItem.test(content || line))) {
       linkLines.add(index + 1);
     }
-    const heading = quotedHeadingPattern.exec(line);
+    // 列表标记之后也可以是标题。保留列表的圆点和缩进，只收起标题标记。
+    const headingOffset = item?.width ?? 0;
+    const heading = quote && !inCallout && quotedHeadingPattern.exec(content.slice(headingOffset));
     if (heading) {
       const level = heading[1].length;
       decorations.push(Decoration.line({
         class: "typora-quote-heading typora-quote-heading-" + level,
       }).range(from));
-      const markerFrom = from + heading[0].length - level;
-      decorations.push(headingMarker.range(markerFrom, markerFrom + level + 1));
+      const markerFrom = from + quote[0].length + headingOffset;
+      decorations.push(headingMarker.range(markerFrom, markerFrom + heading[0].length));
     } else {
       const prefix = headingStart.exec(line);
       if (prefix && prefix[0].length < line.length) {
