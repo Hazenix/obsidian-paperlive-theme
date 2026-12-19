@@ -11,18 +11,22 @@ const quotedHeadingPattern = /^ {0,3}(#{1,6})[ \t]+/;
 const nestedTableLinePattern = /^([ \t]*(?:>[ \t]*)+|[ \t]+)(\|.*\|)[ \t]*$/;
 const tableSeparatorPattern = /^\|(?:[ \t]*:?-{3,}:?[ \t]*\|)+$/;
 
-// 嵌套表格没有原生单元格编辑器。只替换实际编辑的单元格，保留分隔线、空格和引用层级。
+// 转义的竖线属于单元格内容。建表、改列和编辑单元格共用同一套边界。
+function cellPipes(text) {
+  const pipes = [];
+  for (let index = 0; index < text.length; index++) {
+    if (text[index] === "\\") index++;
+    else if (text[index] === "|") pipes.push(index);
+  }
+  return pipes;
+}
+
 function cellRange(doc, start, row, column) {
   const number = doc.lineAt(start).number + row + (row > 0 ? 1 : 0);
   if (number > doc.lines) return null;
   const line = doc.line(number);
-  const match = nestedTableLinePattern.exec(line.text);
-  if (!match) return null;
-  const pipes = [];
-  for (let index = match[1].length; index < line.length; index++) {
-    if (line.text[index] === "\\") index++;
-    else if (line.text[index] === "|") pipes.push(index);
-  }
+  if (!nestedTableLinePattern.test(line.text)) return null;
+  const pipes = cellPipes(line.text);
   if (column + 1 >= pipes.length) return null;
   const raw = line.text.slice(pipes[column] + 1, pipes[column + 1]);
   const from = line.from + pipes[column] + 1 + (raw.length - raw.trimStart().length);
@@ -31,6 +35,58 @@ function cellRange(doc, start, row, column) {
 
 const nextCell = new WeakMap();
 const tableNavigation = new WeakMap();
+
+function columnAlignment(marker) {
+  if (marker.startsWith(":")) return marker.endsWith(":") ? "center" : "left";
+  return marker.endsWith(":") ? "right" : "";
+}
+
+// DOM 的表头为第 0 行，Markdown 在表头之后另有一行对齐标记。
+// 保留原始单元格、缩进和行尾空格。只在结构操作时读取整张表。
+function tableChange(doc, first, last, draft, action) {
+  const lines = [];
+  for (let number = first; number <= last; number++) {
+    const line = doc.line(number);
+    const text = draft.from >= line.from && draft.to <= line.to ?
+      line.text.slice(0, draft.from - line.from) + draft.insert + line.text.slice(draft.to - line.from) : line.text;
+    const pipes = cellPipes(text);
+    if (pipes.length < 2) return null;
+    lines.push({
+      prefix: text.slice(0, pipes[0]), suffix: text.slice(pipes.at(-1) + 1),
+      cells: pipes.slice(1).map((end, i) => text.slice(pipes[i] + 1, end)),
+    });
+  }
+  const columns = lines[0].cells.length;
+  const rows = lines.length - 1;
+  if (action.type === "align") {
+    const old = lines[1].cells[action.column];
+    if (!old) return null;
+    const alignment = columnAlignment(old.trim()) === action.align ? "" : action.align;
+    lines[1].cells[action.column] = old.replace(/:?-{3,}:?/, marker => {
+      const dashes = marker.replace(/:/g, "");
+      return (alignment === "left" || alignment === "center" ? ":" : "") + dashes +
+        (alignment === "right" || alignment === "center" ? ":" : "");
+    });
+  } else if (action.type === "remove") {
+    if (action.row < 1 || action.row >= rows || rows <= 2) return null;
+    lines.splice(action.row + 1, 1);
+  } else if (action.type === "resize") {
+    if (action.rows < 2 || action.columns < 1 || !Number.isSafeInteger(action.rows) ||
+        !Number.isSafeInteger(action.columns) || action.rows * action.columns > 100000) return null;
+    // 多出的单元格可能含有渲染器未显示的正文，不能按 DOM 的列数截掉它们。
+    if (lines.some(line => line.cells.length > columns)) return null;
+    lines.length = Math.min(lines.length, action.rows + 1);
+    while (lines.length <= action.rows) lines.push({ prefix: lines[0].prefix, suffix: "", cells: [] });
+    for (const [i, line] of lines.entries()) {
+      line.cells.length = Math.min(line.cells.length, action.columns);
+      while (line.cells.length < action.columns) line.cells.push(i === 1 ? " --- " : "   ");
+    }
+  } else return null;
+  return {
+    from: doc.line(first).from, to: doc.line(last).to,
+    insert: lines.map(line => line.prefix + "|" + line.cells.join("|") + "|" + line.suffix).join("\n"),
+  };
+}
 
 // WebKit 按各列的自然宽度等比压缩表格。Blink 则会预留每列的最小宽度，
 // 导致中英文混排时短列过宽。仅设置占比，窄窗口下仍由浏览器保证最小内容宽度。
@@ -115,7 +171,8 @@ function cellEdge(input, last) {
   }
   const mirror = doc.createElement("div");
   mirror.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;padding:0;border:0;white-space:pre-wrap";
-  mirror.style.width = input.clientWidth + "px";
+  // clientWidth 会把窄列取整。哪怕少 0.4px，也可能把同一个英文词拆成两行。
+  mirror.style.width = input.getBoundingClientRect().width + "px";
   for (const key of ["font", "lineHeight", "letterSpacing", "wordSpacing", "wordBreak", "overflowWrap", "tabSize"]) {
     mirror.style[key] = style[key];
   }
@@ -136,7 +193,8 @@ function cellEdge(input, last) {
       if (top(middle) < y + (last ? -tolerance : tolerance)) low = middle + 1;
       else high = middle;
     }
-    return last ? [low, text.length] : [0, text[low - 1] === "\n" ? low - 1 : low];
+    // low 已经是下一视觉行的首字符，按 ↑ 时需要先回到首行。
+    return last ? [low, text.length] : [0, Math.max(0, low - 1)];
   } finally {
     mirror.remove();
   }
@@ -200,6 +258,177 @@ function moveAcrossBlock(view, index, down) {
   return false;
 }
 
+// 在文档层浮动，避免撑高代码编辑器或被表格的横向滚动区裁切。
+function tableTools(view, table, input, separator, row, column, apply) {
+  const doc = input.ownerDocument;
+  const win = doc.defaultView;
+  const headers = [...table.rows[0].cells];
+  const columns = headers.length;
+  const rows = table.rows.length;
+  const root = doc.createElement("div");
+  root.className = "paperlive-table-tools";
+  root.setAttribute("role", "toolbar");
+  root.setAttribute("aria-label", "编辑表格");
+  const button = (parent, label, icon, run) => {
+    const control = doc.createElement("button");
+    control.type = "button";
+    control.title = label;
+    control.setAttribute("aria-label", label);
+    control.dataset.action = icon;
+    control.addEventListener("click", run);
+    parent.append(control);
+    return control;
+  };
+  const toggle = button(root, "调整行列数", "grid", () => {
+    if (!picker.hidden) return closePicker();
+    if (!tiles.length) buildGrid();
+    updateSize();
+    picker.hidden = false;
+    toggle.setAttribute("aria-expanded", "true");
+    place();
+  });
+  function closePicker() {
+    if (picker.hidden) return false;
+    picker.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+    input.focus({ preventScroll: true });
+    return true;
+  }
+  toggle.setAttribute("aria-expanded", "false");
+  const markers = separator.slice(separator.indexOf("|") + 1).split("|");
+  const groups = headers.map((_, i) => {
+    const group = doc.createElement("div");
+    group.className = "paperlive-column-tools";
+    for (const [align, label] of [["left", "左对齐"], ["center", "居中"], ["right", "右对齐"]]) {
+      const control = button(group, "第 " + (i + 1) + " 列" + label, align,
+        () => apply({ type: "align", column: i, align }));
+      control.setAttribute("aria-pressed", String(columnAlignment(markers[i]?.trim() ?? "") === align));
+    }
+    root.append(group);
+    return group;
+  });
+  const remove = button(root, "删除当前行", "remove", () => apply({ type: "remove", row }));
+  remove.disabled = row === 0 || rows <= 2;
+
+  const picker = doc.createElement("div");
+  picker.className = "paperlive-table-size";
+  picker.hidden = true;
+  root.append(picker);
+  const grid = doc.createElement("div");
+  grid.className = "paperlive-size-grid";
+  picker.append(grid);
+  const dimensions = doc.createElement("div");
+  dimensions.className = "paperlive-dimensions";
+  picker.append(dimensions);
+  function numberField(label, value, minimum) {
+    const field = doc.createElement("input");
+    field.type = "number";
+    field.value = String(value);
+    field.min = String(minimum);
+    field.setAttribute("aria-label", label);
+    field.title = label;
+    dimensions.append(field);
+    field.addEventListener("input", updateSize);
+    return field;
+  }
+  const width = numberField("列数", columns, 1);
+  dimensions.append("×");
+  const height = numberField("行数（含表头）", rows, 2);
+  const confirm = button(dimensions, "应用行列数", "resize", resize);
+  const hint = doc.createElement("div");
+  hint.setAttribute("role", "status");
+  picker.append(hint);
+  const tiles = [];
+  // 频繁按方向键换格时不用反复创建 60 个按钮。
+  function buildGrid() {
+    for (let y = 1; y <= 10; y++) {
+      for (let x = 1; x <= 6; x++) {
+        const tile = button(grid, x + " 列 × " + y + " 行", "tile", () => {
+          width.value = String(x);
+          height.value = String(y);
+          updateSize();
+        });
+        tile.disabled = y === 1;
+        tile.tabIndex = -1;
+        tiles.push(tile);
+      }
+    }
+  }
+  let shrinking = false, confirmed = false;
+  function updateSize() {
+    confirmed = false;
+    const x = width.valueAsNumber, y = height.valueAsNumber;
+    shrinking = x < columns || y < rows;
+    const valid = Number.isSafeInteger(x) && Number.isSafeInteger(y) && x >= 1 && y >= 2;
+    confirm.disabled = !valid || x * y > 100000 || (x === columns && y === rows);
+    confirm.textContent = shrinking ? "缩小" : "确定";
+    hint.textContent = !valid ? "至少 1 列、2 行（含表头）" :
+      x * y > 100000 ? "表格过大，请减少行列数" : shrinking ? "将删除超出范围的行列及内容" : "";
+    tiles.forEach((tile, i) => tile.classList.toggle("is-selected", i % 6 < x && Math.floor(i / 6) < y));
+  }
+  function resize() {
+    if (confirm.disabled) return;
+    if (shrinking && !confirmed) {
+      confirmed = true;
+      confirm.textContent = "确认";
+      hint.textContent = "再次确认删除超出范围的内容";
+      return;
+    }
+    if (!apply({ type: "resize", columns: width.valueAsNumber, rows: height.valueAsNumber })) {
+      hint.textContent = "请先检查表格源码中的分隔符和列数";
+    }
+  }
+  function place() {
+    const rect = table.getBoundingClientRect();
+    const bounds = view.scrollDOM?.getBoundingClientRect() ?? rect;
+    const left = Math.max(rect.left, bounds.left, 4);
+    const right = Math.min(rect.right, bounds.right, win.innerWidth - 4);
+    const top = Math.max(bounds.top + 2, rect.top - 18);
+    root.style.visibility = !rect.width || rect.bottom < bounds.top || rect.top > bounds.bottom ? "hidden" : "";
+    root.style.top = top + "px";
+    root.style.left = left + "px";
+    root.style.width = Math.max(0, right - left) + "px";
+    // 窄列上方没有摆放三枚按钮的空间时，仅显示当前列，避免按钮相互覆盖。
+    const positions = headers.map(header => header.getBoundingClientRect());
+    const compact = positions.some((r, i) => r.width < 68 + (i === 0 || i === columns - 1 ? 25 : 0));
+    for (const [i, group] of groups.entries()) {
+      const x = Math.min(right - left - 91, Math.max(25, positions[i].left - left + 3));
+      group.style.left = x + "px";
+      group.hidden = compact && i !== column;
+    }
+    if (!picker.hidden) {
+      picker.classList.toggle("is-above", top + picker.offsetHeight + 30 > win.innerHeight && top > picker.offsetHeight);
+    }
+  }
+  // 工具栏操作不触发单元格的失焦保存。数字框允许正常选择、输入和粘贴。
+  root.addEventListener("mousedown", event => {
+    if (event.target.tagName !== "INPUT") event.preventDefault();
+  });
+  root.addEventListener("keydown", event => {
+    event.stopPropagation();
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (!closePicker()) input.focus({ preventScroll: true });
+    } else if (event.key === "Enter" && event.target.tagName === "INPUT") {
+      event.preventDefault();
+      resize();
+    }
+  });
+  doc.body.append(root);
+  place();
+  doc.addEventListener("scroll", place, true);
+  win.addEventListener("resize", place);
+  return {
+    root, closePicker, focus: () => toggle.focus(),
+    destroy() {
+      doc.removeEventListener("scroll", place, true);
+      win.removeEventListener("resize", place);
+      root.remove();
+    },
+  };
+}
+
 function enableTableEditing(view, container, start, field) {
   // 渲染公式时文档可能已被重新加载或切换，旧控件不要再查行号或接管焦点。
   if (!view.dom.contains(container) || start > view.state.doc.length) return;
@@ -211,9 +440,13 @@ function enableTableEditing(view, container, start, field) {
   if (last > view.state.doc.lines) return;
   sizeTableColumns(table);
   view.requestMeasure?.();
-  let finish;
+  let finish, tools;
   tableNavigation.set(container, {
     first, last,
+    destroy() {
+      finish = null;
+      tools?.destroy();
+    },
     enter(down, x) {
       const row = table.rows[down ? 0 : table.rows.length - 1];
       const cell = [...row.cells].find(cell => cell.getBoundingClientRect().right >= x) ?? row.cells[row.cells.length - 1];
@@ -259,19 +492,26 @@ function enableTableEditing(view, container, start, field) {
       view.requestMeasure?.();
     }
     resize();
-    input.addEventListener("input", resize);
-    finish = (save, { next, focus = true, nextPointer, insertRow = false } = {}) => {
+    let typed = false;
+    input.addEventListener("input", () => {
+      typed = true;
+      resize();
+    });
+    finish = (save, { next, focus = true, nextPointer, insertRow = false, structure } = {}) => {
       if (!finish || !cell.contains(input)) return;
       finish = null;
+      tools?.destroy();
+      tools = null;
       // 点击、取消和外部同步都不能触发对旧偏移的写入。
       const value = draft.markdown(input.value);
       cell.replaceChildren(...original);
       table.style.tableLayout = layout;
       headers.forEach((header, i) => { header.style.width = previous[i]; });
       if (!view.state.doc.eq(doc) || !view.dom.contains(container)) return;
-      if (save && (insertRow || value !== range.value) && !view.state.readOnly && view.state.facet(EditorView.editable)) {
+      if (save && (structure || insertRow || value !== range.value) && !view.state.readOnly && view.state.facet(EditorView.editable)) {
         const changes = [];
-        if (value !== range.value) changes.push({ from: range.from, to: range.to, insert: value });
+        if (structure) changes.push(structure);
+        else if (value !== range.value) changes.push({ from: range.from, to: range.to, insert: value });
         if (insertRow) {
           // 表头的下一行是对齐标记。保留这行，单元格修改和插行共用一次撤销。
           const after = doc.line(first + row + 1);
@@ -279,12 +519,12 @@ function enableTableEditing(view, container, start, field) {
           changes.push({ from: after.to, insert: "\n" + prefix + "|" + "   |".repeat(table.rows[0].cells.length) });
         }
         const pending = { start, index: next, pointer: nextPointer };
-        const follow = insertRow || Boolean(cells[next]);
+        const follow = insertRow || Boolean(structure) || Boolean(cells[next]);
         if (follow) nextCell.set(view, pending);
         // 重绘长表时，CodeMirror 可能先按一行高度估算它，导致整张表被回收。
         // 把目标块留在渲染范围，再由新单元格将光标滚到可见位置。
         view.dispatch({
-          changes, userEvent: insertRow ? "input.insert" : "input.type",
+          changes, userEvent: structure ? "input.table" : insertRow ? "input.insert" : "input.type",
           effects: follow ? EditorView.scrollIntoView(start) : [],
         });
         if (follow) {
@@ -297,10 +537,50 @@ function enableTableEditing(view, container, start, field) {
       }
       if (focus) view.focus();
     };
+    const changeTable = action => {
+      // 标签切换、同步或外部修改后，旧工具栏绝不能把过期的草稿写回文档。
+      if (!finish || !view.state.doc.eq(doc) || !view.dom.contains(container) ||
+          view.state.readOnly || !view.state.facet(EditorView.editable)) return false;
+      const structure = tableChange(doc, first, last, { ...range, insert: draft.markdown(input.value) }, action);
+      if (!structure) return false;
+      const newColumns = action.columns ?? headers.length;
+      const newRows = action.rows ?? table.rows.length - Number(action.type === "remove");
+      const next = Math.min(row, newRows - 1) * newColumns + Math.min(column, newColumns - 1);
+      const nextPointer = { caret: action.type === "remove" ? 0 : input.selectionStart };
+      finish(true, { structure, next, nextPointer });
+      return true;
+    };
     input.addEventListener("keydown", event => {
       event.stopPropagation();
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       const key = event.key;
+      if (key === "Escape" && tools?.closePicker()) {
+        event.preventDefault();
+        return;
+      }
+      if (event.altKey) {
+        if (key === "F10" && tools) {
+          event.preventDefault();
+          tools.focus();
+        }
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && key === "Backspace") {
+        event.preventDefault();
+        changeTable({ type: "remove", row });
+        return;
+      }
+      // 表格操作后焦点落在新输入框。它还没有自己的撤销栈，此时由对应笔记撤销整次操作。
+      if (!typed && (event.metaKey || event.ctrlKey) && key.toLowerCase() === "z") {
+        const editor = editorInfoField && view.state.field(editorInfoField, false)?.editor;
+        const command = event.shiftKey ? "redo" : "undo";
+        if (typeof editor?.[command] === "function" && view.state.doc.eq(doc)) {
+          event.preventDefault();
+          finish?.(false);
+          editor[command]();
+        }
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && key !== "Enter") return;
       if (key === "Enter" && event.shiftKey) return;
       if ((key === "Enter" && (event.metaKey || event.ctrlKey)) ||
@@ -361,10 +641,20 @@ function enableTableEditing(view, container, start, field) {
       const next = event.key === "Tab" ? index + (event.shiftKey ? -1 : 1) : undefined;
       finish?.(event.key !== "Escape", { next });
     });
-    input.addEventListener("blur", () => finish?.(true, { focus: false }), { once: true });
+    const leave = event => {
+      if (!cell.contains(input) || event.relatedTarget === input || tools?.root.contains(event.relatedTarget)) return;
+      finish?.(true, { focus: false });
+    };
+    if (container.isConnected) {
+      tools = tableTools(view, table, input, doc.line(first + 1).text, row, column, changeTable);
+      tools.root.addEventListener("focusout", leave);
+    }
+    input.addEventListener("blur", leave);
     input.focus({ preventScroll: true });
     if (pointer === undefined) {
       input.select();
+    } else if (pointer?.caret != null) {
+      input.setSelectionRange(pointer.caret, pointer.caret);
     } else if (pointer?.last !== undefined) {
       const [left, right] = cellEdge(input, pointer.last);
       const caret = Math.min(right, left + pointer.offset);
@@ -378,7 +668,7 @@ function enableTableEditing(view, container, start, field) {
       }
       input.setSelectionRange(caret, caret);
     }
-    if (pointer === undefined || pointer?.last !== undefined) {
+    if (pointer === undefined || pointer?.last !== undefined || pointer?.caret != null) {
       // 编辑器先滚动到重新挂载的表格，再定位实际单元格。切换焦点后不再抢回滚动位置。
       const reveal = () => {
         if (input.ownerDocument.activeElement === input) {
@@ -441,6 +731,11 @@ class NestedTableWidget extends WidgetType {
   eq(other) {
     return this.markdown === other.markdown && this.start === other.start &&
       sameIndent(this.indent, other.indent);
+  }
+
+  destroy(container) {
+    tableNavigation.get(container)?.destroy();
+    tableNavigation.delete(container);
   }
 
   toDOM(view) {
@@ -1091,6 +1386,30 @@ function isBodyLine(line) {
   return !/^(?:[-=_*]\s*){3,}$/.test(line);
 }
 
+// 在已有完整表头的行尾按 Enter 建表。普通表格直接交给原生编辑器，
+// 嵌套表格把外层光标放到表外，避免 CodeMirror 立刻将新表格展开为源码。
+function createTable(view, line, header) {
+  const { prefix, columns, nested } = header;
+  const divider = "\n" + prefix + "|" + " --- |".repeat(columns);
+  let insert = divider + "\n" + prefix + "|" + "   |".repeat(columns);
+  let anchor = line.to + divider.length + prefix.length + 3;
+  let pending;
+  if (nested) {
+    const atEnd = line.to === view.state.doc.length;
+    if (atEnd) insert += "\n";
+    anchor = line.to + insert.length + Number(!atEnd);
+    pending = { start: line.from, index: columns };
+    nextCell.set(view, pending);
+  }
+  view.dispatch({
+    changes: { from: line.to, insert }, selection: { anchor },
+    effects: nested ? EditorView.scrollIntoView(line.from) : [],
+    scrollIntoView: !nested, userEvent: "input.table",
+  });
+  if (pending) pending.doc = view.state.doc;
+  return true;
+}
+
 function handleReturn(event, view, field) {
   if (event.key !== "Enter" || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey ||
       event.isComposing || event.keyCode === 229 || view.composing) return false;
@@ -1099,10 +1418,12 @@ function handleReturn(event, view, field) {
   if (!index || state.readOnly || !state.facet(EditorView.editable) || state.selection.ranges.length !== 1) return false;
   const { from, to } = state.selection.main;
   const line = state.doc.lineAt(from);
-  const prefixLength = index.quotedText[line.number - 1];
-  if (to > line.to || from < line.from + prefixLength || (!prefixLength && !index.body[line.number - 1])) return false;
   if (event.target.closest(".cm-content") !== contentDOM || view.dom.closest(".cm-table-widget, .cm-embed-block, .callout") ||
       contentDOM.ownerDocument.querySelector(".suggestion-container, .cm-tooltip-autocomplete")) return false;
+  const header = index.headers.get(line.number);
+  if (header && from === to && from === line.to && !event.shiftKey) return createTable(view, line, header);
+  const prefixLength = index.quotedText[line.number - 1];
+  if (to > line.to || from < line.from + prefixLength || (!prefixLength && !index.body[line.number - 1])) return false;
 
   // 每一行都保留引用前缀，段落之间另加一个只有 > 的分隔行。前缀本身始终可以编辑。
   const prefix = line.text.slice(0, prefixLength).trimEnd();
@@ -1298,6 +1619,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   const quotedText = new Uint32Array(lines.length);
   const linkLines = new Set();
   const spacing = new Set();
+  const headers = new Map();
   const fences = new Map();
   // 只索引插件折叠的两个边界。块内方向键、普通围栏和提示块仍交给编辑器。
   function addFences(firstIndex, block) {
@@ -1450,6 +1772,20 @@ function indexDocument(doc, plugin, notePath, softReturns) {
       continue;
     }
 
+    // 已有表格、代码示例、提示块及引用内的普通正文都不能触发自动建表。
+    if (!inCallout && withinList && line.includes("|") && tableRow.test(quote ? content : line)) {
+      const pipes = cellPipes(line);
+      const isolated = [lines[index - 1], lines[index + 1]].every(neighbor =>
+        !neighbor || !tableRow.test(neighbor.replace(quoteMarker, "")));
+      if (isolated && pipes.length >= 2 && pipes.at(-1) === line.trimEnd().length - 1 &&
+          !tableSeparatorPattern.test(line.slice(pipes[0]).trimEnd()) &&
+          /[^|\s]/.test(line.slice(pipes[0] + 1, pipes.at(-1)))) {
+        headers.set(index + 1, {
+          prefix: line.slice(0, pipes[0]), columns: pipes.length - 1, nested: Boolean(quote) || indent >= 4,
+        });
+      }
+    }
+
     if (line.includes("![")) {
       if (singleImage.test(line)) decorations.push(imageLine.range(from));
       else {
@@ -1504,7 +1840,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   }
   return {
     decorations: Decoration.set(decorations, true), boundaries: Decoration.set(boundaries),
-    outer: Decoration.set(outer, true), body, quotedText, linkLines, softReturns, fences, spacing,
+    outer: Decoration.set(outer, true), body, quotedText, linkLines, softReturns, fences, spacing, headers,
   };
 }
 

@@ -195,7 +195,10 @@ if (localNotes?.length) test("existing quotes split, rejoin and keep structural 
       if (/^> \[!/.test(line) && /^> \S/.test(lines[index + 1])) {
         samples.set("callout", lines.slice(index, index + 2).join("\n"));
       }
-      if (/^> \|.*\|$/.test(line)) samples.set("table", line);
+      // 已有表格内的回车由宿主处理。单独一行表头的建表行为另测。
+      if (/^> \|.*\|$/.test(line) && /^> \|[-: |]+\|$/.test(lines[index + 1]) && /^> \|.*\|$/.test(lines[index + 2])) {
+        samples.set("table", lines.slice(index, index + 3).join("\n"));
+      }
     }
   }
   if (!samples.size) return t.skip("No quoted text found");
@@ -405,6 +408,47 @@ if (localNotes?.length) test("vertical arrows enter visible equations and quoted
   });
 });
 
+if (localNotes?.length) test("Enter creates a table from a standalone header copied from existing notes", async t => {
+  const { undo } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    const lines = readFileSync(path, "utf8").split(/\r?\n/);
+    for (const [i, line] of lines.entries()) {
+      const match = /^(> )?\|[^|]+\|[^|]+\|$/.exec(line);
+      if (!match || !/^(?:> )?\|[-: |]+\|$/.test(lines[i + 1])) continue;
+      samples.set(match[1] ? "quote" : "body", line);
+    }
+    if (samples.size === 2) break;
+  }
+  for (const [kind, header] of samples) await t.test(kind, async t => {
+    const view = mountEditor(t, header);
+    view.dispatch({ selection: { anchor: header.length - 1 } });
+    assert.ok(!pressReturn(view));
+    view.dispatch({ selection: { anchor: header.length } });
+    for (const options of [{ shiftKey: true }, { metaKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+      assert.ok(!pressReturn(view, options));
+    }
+    assert.ok(pressReturn(view));
+    await new Promise(resolve => setImmediate(resolve));
+    const doc = view.state.doc;
+    assert.equal(doc.line(1).text, header);
+    const prefix = header.slice(0, header.indexOf("|"));
+    assert.equal(doc.line(2).text, prefix + "| --- | --- |");
+    assert.equal(doc.line(3).text, prefix + "|   |   |");
+    if (kind === "quote") {
+      const cell = view.dom.querySelector("textarea.paperlive-cell-input");
+      assert.equal(cell?.closest("tr").rowIndex, 1);
+      assert.equal(cell?.closest("td").cellIndex, 0);
+    } else {
+      assert.equal(view.state.selection.main.head, doc.line(3).from + 2);
+      assert.equal(widgets(view.state, "table").length, 0);
+    }
+    assert.ok(undo(view));
+    assert.equal(view.state.doc.toString(), header);
+    assert.equal(document.querySelector(".paperlive-table-tools"), null);
+  });
+});
+
 if (localNotes?.length) test("nested tables in existing notes keep keyboard navigation and row edits local", async t => {
   const { undo } = require("@codemirror/commands");
   const win = document.defaultView;
@@ -487,6 +531,87 @@ if (localNotes?.length) test("nested tables in existing notes keep keyboard navi
     assertPosition(1, 0);
     key("Escape");
     assert.ok(view.state.doc.toString() === source);
+    const tools = () => document.querySelector(".paperlive-table-tools");
+    const button = action => tools().querySelector('[data-action="' + action + '"]');
+    const revert = async () => {
+      key("Escape");
+      assert.equal(tools(), null);
+      assert.ok(undo(view));
+      await painted();
+      assert.ok(view.state.doc.toString() === source);
+    };
+    open(0, 0);
+    assert.ok(button("remove").disabled);
+    key("Backspace", { ctrlKey: true, shiftKey: true });
+    assert.ok(view.state.doc.toString() === source);
+    key("Escape");
+    open(1, 0);
+    const oldLine = view.state.doc.line(first + 2).text;
+    const originalValue = cell().value;
+    cell().value += originalValue;
+    const centered = button("center").getAttribute("aria-pressed") === "true";
+    button("center").click();
+    await painted();
+    assertPosition(1, 0);
+    assert.equal(cell().value, originalValue + originalValue);
+    assert.equal(button("center").getAttribute("aria-pressed"), String(!centered));
+    assert.notEqual(view.state.doc.line(first + 2).text, oldLine);
+    await revert();
+    open(1, 0);
+    const before = view.state.doc;
+    key("Backspace", { ctrlKey: true, shiftKey: true, isComposing: true });
+    assert.ok(view.state.doc.eq(before));
+    key("Backspace", { ctrlKey: true, shiftKey: true });
+    await painted();
+    assertPosition(1, 0);
+    assert.equal(view.state.doc.line(first + 2).text, before.line(first + 3).text);
+    assert.equal(view.state.doc.lines, before.lines - 1);
+    await revert();
+    open(1, 0);
+    button("grid").click();
+    const sizes = [...tools().querySelectorAll("input")];
+    const setSize = (i, value) => {
+      sizes[i].value = String(value);
+      sizes[i].dispatchEvent(new win.Event("input"));
+    };
+    setSize(0, columns + 1);
+    setSize(1, count + 1);
+    button("resize").click();
+    await painted();
+    assert.equal(findTable().rows.length, count + 1);
+    assert.equal(findTable().rows[0].cells.length, columns + 1);
+    for (let i = first; i < first + count; i++) {
+      assert.ok(view.state.doc.line(i).text.startsWith(before.line(i).text.trimEnd()));
+    }
+    await revert();
+    open(1, 0);
+    button("grid").click();
+    tools().querySelectorAll('[data-action="tile"]')[6].click();
+    button("resize").click();
+    assert.ok(view.state.doc.eq(before));
+    button("resize").click();
+    await painted();
+    assert.equal(findTable().rows.length, 2);
+    assert.equal(findTable().rows[0].cells.length, 1);
+    assert.ok(button("remove").disabled);
+    await revert();
+    // 刚调整表格之后，输入框没有自己的撤销历史。输入过文字后，优先使用输入框的撤销。
+    view.dispatch({ effects: StateEffect.appendConfig.of(fileInfo.init(() => ({
+      editor: { undo: () => undo(view) },
+    }))) });
+    await painted();
+    open(1, 0);
+    button("remove").click();
+    await painted();
+    assert.equal(findTable().rows.length, count - 2);
+    assert.equal(key("z", { metaKey: true }), false);
+    await painted();
+    assert.ok(view.state.doc.toString() === source);
+    open(1, 0);
+    cell().dispatchEvent(new win.Event("input"));
+    assert.equal(key("z", { metaKey: true }), true);
+    key("Escape");
+    assert.equal(tools(), null);
     // 用原表头和末行验证插入位置。整次操作（包括本格的改动）只需撤销一次。
     for (const header of [true, false]) {
       const row = header ? 0 : count - 2;

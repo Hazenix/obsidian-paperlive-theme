@@ -259,6 +259,127 @@
   text-align: inherit;
 }
 
+/* 工具栏贴在当前表格的上边缘，正文不随焦点进出而移动。 */
+.paperlive-table-tools {
+  position: fixed;
+  z-index: var(--layer-popover, 30);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--text-normal);
+  background: var(--background-primary);
+  font: 12px/1.4 var(--font-interface, sans-serif);
+  user-select: none;
+}
+
+.paperlive-table-tools [hidden] { display: none; }
+.paperlive-table-tools button {
+  display: inline-grid;
+  place-items: center;
+  height: 18px;
+  width: 22px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  box-shadow: none;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+}
+.paperlive-table-tools button:not(:disabled):hover,
+.paperlive-table-tools button[aria-expanded="true"] { background: var(--background-modifier-hover); }
+.paperlive-table-tools button[aria-pressed="true"] { color: var(--interactive-accent); }
+.paperlive-table-tools button:focus-visible { outline: 1px solid var(--interactive-accent); }
+.paperlive-table-tools button:disabled { opacity: 0.35; }
+.paperlive-table-tools button[data-action="remove"]:enabled:hover { color: var(--text-error); }
+
+.paperlive-column-tools {
+  display: flex;
+  position: absolute;
+  top: 0;
+}
+.paperlive-column-tools button::before {
+  content: "";
+  width: 13px;
+  height: 11px;
+  background: linear-gradient(currentColor 0 0) var(--align, left) top / 9px 2px,
+    linear-gradient(currentColor 0 0) center 3px / 100% 2px,
+    linear-gradient(currentColor 0 0) var(--align, left) 6px / 7px 2px,
+    linear-gradient(currentColor 0 0) center bottom / 100% 2px;
+  background-repeat: no-repeat;
+}
+.paperlive-column-tools [data-action="right"] { --align: right; }
+.paperlive-column-tools [data-action="center"] { --align: center; }
+.paperlive-table-tools [data-action="grid"]::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  background: radial-gradient(circle at 1.5px 1.5px, currentColor 1.5px, transparent 1.8px) 0 0 / 5px 5px;
+}
+.paperlive-table-tools [data-action="remove"]::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  clip-path: polygon(1px 6px, 13px 6px, 13px 8px, 1px 8px);
+}
+
+.paperlive-table-size {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  padding: 12px;
+  width: 158px;
+  box-sizing: border-box;
+  border-radius: 7px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  box-shadow: var(--shadow-s, 0 4px 16px #0002);
+}
+.paperlive-table-size.is-above { top: auto; bottom: 100%; }
+.paperlive-size-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 14px);
+  gap: 2px;
+  justify-content: center;
+}
+.paperlive-size-grid button {
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 1px;
+  background: var(--background-secondary);
+}
+.paperlive-size-grid button.is-selected { background: var(--text-selection); }
+.paperlive-size-grid button.is-selected:disabled { background: var(--text-muted); opacity: 0.75; }
+.paperlive-size-grid button:not(:disabled):hover { background: var(--interactive-accent); }
+.paperlive-dimensions {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  margin-top: 10px;
+}
+.paperlive-dimensions input[type="number"] {
+  width: 38px;
+  min-width: 0;
+  padding: 2px;
+  font: inherit;
+  text-align: center;
+  height: 24px;
+}
+.paperlive-dimensions input::-webkit-inner-spin-button { appearance: none; }
+.paperlive-dimensions button[data-action="resize"] {
+  width: 36px;
+  color: var(--text-on-accent);
+  background: var(--interactive-accent);
+  font: inherit;
+}
+.paperlive-dimensions button[data-action="resize"]:enabled:hover { background: var(--interactive-accent-hover); }
+.paperlive-table-size [role="status"]:not(:empty) { margin-top: 8px; color: var(--text-warning); }
+
 /* 空行也是编辑行。保留正文行高，光标进出时相邻文本不会跳动。 */
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-gap {
   padding-block: 0;

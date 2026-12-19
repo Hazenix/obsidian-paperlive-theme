@@ -19,12 +19,17 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 按上下键进出独立公式或引用代码块 | 进入首行或末行源码，跳过围栏。长行先走完折行，离开后恢复预览 |
 | 点击引用里的代码 | 按点击位置进入对应的行和列，保留缩进和代码里的大于号 |
 | 切到另一个分栏 | 收起原分栏中的公式、引用表格和代码源码，保留编辑位置 |
+| 在独立表头行末按 Enter | 自动补上分隔行和首行数据。表头须以竖线开头和结尾，也可写在引用和列表里 |
 | 点击引用或深层列表中的表格 | 编辑该格的 Markdown，按 Enter 或移开焦点确认 |
+| 点击表格上方的对齐按钮 | 将这一列设为左对齐、居中或右对齐。再次点击已选方向恢复默认对齐 |
+| 点击表格左上角的网格 | 选择行列数，也可以直接输入数字。行数包含表头，缩小时需再次确认 |
+| Alt + F10 | 从单元格切到工具栏，Esc 返回单元格 |
 | 单元格内按 Shift+Enter | 在单元格内换行。保存时新增的换行写为 `<br>`，不拆分表格行 |
 | ↑ / ↓ | 从相邻正文进入表格，沿同列移动。多行单元格先在格内逐行移动，越过表头或末行回到正文 |
 | ← / → | 在格内移动，到文字边界后进入相邻单元格 |
 | Tab / Shift+Tab | 确认当前格并向后或向前移动。末格按 Tab 追加一行 |
 | ⌘ Enter / Ctrl+Enter | 在当前行下方插入空行并进入同一列。若光标在表头，新增行位于对齐标记之后 |
+| ⌘ Shift Backspace / Ctrl+Shift+Backspace | 删除当前数据行，至少保留表头和一行数据 |
 | Esc | 取消当前格的修改 |
 | Option / Alt + 单击嵌套表格 | 展开整张表的 Markdown，可调整列对齐或增减行列 |
 
@@ -42,7 +47,11 @@ Two soft breaks can look like a paragraph break in saved Markdown. The editor re
 
 Click a formula to edit TeX. Tables in quotes and deeply indented list items support cell editing. Shift+Enter inserts a line break in the cell. Enter or blur commits the change, Tab and Shift+Tab move between cells, and Escape cancels. Arrow keys navigate across cell boundaries and follow wrapped lines. Use Cmd/Ctrl+Enter to insert a row below, or Tab in the last cell to append a row. Option/Alt-click opens the table source. Normal tables keep Obsidian's native editor.
 
+Press Enter at the end of a standalone pipe-delimited header to create a table. In nested tables, use the toolbar to resize or set column alignment. Press Cmd/Ctrl+Shift+Backspace to delete a data row. The header and at least one data row are kept.
+
 列表中的表格缩进达到四列、且相对列表正文额外缩进不超过三列时，插件会按列表层级显示表格。插行时保留原来的制表符和空格。独立的缩进代码、围栏代码和顶层表格仍由 Obsidian 处理。
+
+工具栏只在编辑嵌套表格时显示。列太窄时仅显示当前列的对齐按钮。网格可直接选到 6 列、10 行，更大的表可输入数字。为避免一次生成过多单元格，调整后的表格最多包含 10 万个单元格。缩小时从右边和底部裁掉多余列和行，确认前可按 Esc 退出。
 
 普通表格沿用 Obsidian 原生编辑器。引用表格需有首尾竖线、有效分隔行和一致的引用前缀。预览不会批量改写笔记。确认单元格修改时只更新该格，原有表格分隔线和其余单元格保持不变。源码模式不启用预览。
 
