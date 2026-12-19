@@ -12,6 +12,8 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 正文中按 Shift+Enter | 在段内换行，写入一个换行符，保持正常行高 |
 | 引用的正文中按 Enter | 在同层引用内另起一段，分隔行保留对应数量的 `>` |
 | 引用的正文中按 Shift+Enter | 直接续写下一行，自动保留原有引用前缀 |
+| 引用的列表中按 Enter | 在同一层继续编号或添加圆点。空条目会退一层，最外层退出列表并保留引用 |
+| 引用的列表中按 Shift+Enter | 同一项内换行，和该项正文对齐。续行开头按退格可合并到上一行 |
 | 普通引用的下一行开头按退格 | 合并两行，同时移除多余的引用标记 |
 | 按上下键经过 Markdown 链接 | 保持网址和文件路径收起，避免临时折行。标题、引用和含行内代码的段落也适用。点击链接文字或用左右键进入编辑 |
 | 点击 `\(…\)` 或 `\[…\]` 公式 | 编辑该处 TeX，移开光标后恢复排版 |
@@ -39,9 +41,13 @@ In Live Preview, Enter starts a paragraph and Shift+Enter adds a single line bre
 
 Moving up or down across a Markdown link keeps its destination folded, including in headings, quotes and paragraphs with inline code. Click the label or move horizontally to edit the link. Link examples inside code stay visible.
 
+In a quoted list, Enter creates a sibling item and Shift+Enter continues the same item. Press Enter on an empty item to move up one level. Numbering in the preview follows the first number of the list. Moving the caret to a number reveals its source. Inserting an item leaves the source of later items untouched.
+
 Use ↑ or ↓ to enter a standalone equation or quoted code block. The caret skips the opening and closing markers and follows wrapped lines. Click a character in quoted code to edit at that position.
 
-正文换行只在实时阅览中生效。空引用行上的 Enter、输入法选字、列表续写、提示块、代码块和普通表格沿用 Obsidian 的按键行为。引用中的编号列表和无序列表按层级缩进，长列表项折行时，后续文字与首行正文对齐。
+正文换行只在实时阅览中生效。空引用行上的 Enter、输入法选字、引用外的列表、提示块、代码块和普通表格沿用 Obsidian 的按键行为。
+
+引用里的编号列表从首项开始顺序显示。在中间插入一项时，插件只写入新条目，后续条目的 Markdown 保持原样。把光标移到编号上可以查看或修改原始数字。引用里的代码框和表格结束后，续段保留所在列表的缩进。
 
 列表里的续段与列表项使用相同的段间距。列表内的引用框上下各留 1rem，框内段落之间留 0.5rem。配合新版主题使用时，每一级的列表正文、续段和引用框都按 30px 缩进。
 

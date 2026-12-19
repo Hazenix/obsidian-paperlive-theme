@@ -190,7 +190,7 @@ if (localNotes?.length) test("existing quotes split, rejoin and keep structural 
       if (start && !lines[index - 1]?.startsWith(">") && !line.includes("|")) {
         samples.set(start[0].length, line);
       }
-      if (/^> [-*+] \S/.test(line)) samples.set("list", line);
+      if (/^> [-*+] \S/.test(line)) samples.set("list prefix", line);
       if (/^> #{1,6} \S/.test(line)) samples.set("heading", line);
       if (/^> \[!/.test(line) && /^> \S/.test(lines[index + 1])) {
         samples.set("callout", lines.slice(index, index + 2).join("\n"));
@@ -207,6 +207,7 @@ if (localNotes?.length) test("existing quotes split, rejoin and keep structural 
     const move = anchor => view.dispatch({ selection: { anchor } });
     move(doc.length);
     if (typeof kind === "string") {
+      if (kind === "list prefix") move(2);
       assert.ok(!pressReturn(view) && !pressReturn(view, { shiftKey: true }));
       return;
     }
@@ -423,6 +424,133 @@ if (localNotes?.length) test("quoted lists follow the nesting parsed from existi
   t.diagnostic(items + " quoted items, " + ordered + " ordered, " + children + " nested");
 });
 
+if (localNotes?.length) test("quoted lists continue at the same depth and keep soft breaks inside an item", async t => {
+  const { cursorCharBackward, cursorCharForward, deleteCharBackward, undo, redo } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    const lines = readFileSync(path, "utf8").split(/\r?\n/);
+    for (const [number, line] of lines.entries()) {
+      const match = /^((?:> ?)+)( *)([-*+]|\d+[.)]) (?=[\p{L}《][\p{L}])/u.exec(line);
+      if (!match || line.includes("|") || !match[1].endsWith(" ")) continue;
+      const [lead, quote, spaces, marker] = match;
+      const parent = spaces && lines[number - 1]?.match(/^> ([-*+] )\S/);
+      if (spaces && (!parent || spaces.length !== 2)) continue;
+      const indent = quote + " ".repeat(lead.length - quote.length);
+      const next = marker.length === 1 ? marker : (Number(marker.slice(0, -1)) + 1) + marker.at(-1);
+      const kind = parent ? "nested list" : quote.length > 2 ? "nested quote" :
+        marker.length === 1 ? "bullet" : "number";
+      const sample = {
+        source: lines.slice(number - Number(Boolean(parent)), number + 1).join("\n"),
+        prefix: quote + spaces + next + " ", indent, quote, parent: parent?.[1],
+      };
+      if (!samples.has(kind)) samples.set(kind, sample);
+      if (lines[number + 1]?.startsWith(indent) && /^\p{L}{2}/u.test(lines[number + 1].slice(indent.length))) {
+        samples.set("continuation", { ...sample, source: sample.source + "\n" + lines[number + 1] });
+      }
+    }
+  }
+  if (!samples.size) return t.skip("No quoted lists found");
+  for (const [kind, sample] of samples) await t.test(kind, t => {
+    const { source, prefix, indent, quote, parent } = sample;
+    const view = mountEditor(t, source);
+    const anchor = source.length;
+    view.dispatch({ selection: { anchor } });
+    const same = expected => assert.ok(view.state.doc.toString() === expected);
+    const soft = () => assert.ok(pressReturn(view, { shiftKey: true }));
+    assert.ok(!pressReturn(view, { isComposing: true }));
+    assert.ok(!pressReturn(view, { ctrlKey: true }));
+    soft();
+    same(source + "\n" + indent);
+    const first = view.state.selection.main.head;
+    assert.ok(view.contentDOM.lastElementChild.classList.contains("paperlive-quote-continuation"));
+    soft();
+    same(source + ("\n" + indent).repeat(2));
+    assert.equal(view.contentDOM.querySelectorAll(".paperlive-block-space").length, 0);
+    // 模拟浏览器把行首的点击位置映射到隐藏的缩进前。上下键仍须落在正文起点。
+    const second = view.state.selection.main.head;
+    view.coordsAtPos = pos => {
+      const top = view.state.doc.lineAt(pos).number * 25;
+      return { top, bottom: top + 22, left: 49 };
+    };
+    view.posAndSideAtCoords = ({ y }) => ({ pos: view.state.doc.line(Math.floor(y / 25)).from, assoc: 1 });
+    for (const [key, expected] of [["ArrowUp", first], ["ArrowDown", second]]) {
+      const event = new document.defaultView.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      view.contentDOM.dispatchEvent(event);
+      assert.ok(event.defaultPrevented);
+      assert.equal(view.state.selection.main.head, expected);
+    }
+    assert.ok(cursorCharBackward(view));
+    assert.equal(view.state.selection.main.head, first);
+    assert.ok(cursorCharForward(view) && deleteCharBackward(view) && deleteCharBackward(view));
+    same(source);
+    assert.ok(pressReturn(view));
+    same(source + "\n" + prefix);
+    assert.ok(undo(view));
+    same(source);
+    assert.ok(redo(view));
+    same(source + "\n" + prefix);
+    assert.ok(pressReturn(view));
+    same(source + "\n" + quote + (parent ?? ""));
+  });
+});
+
+if (localNotes?.length) test("inserting a quoted number keeps later items sequential without rewriting them", t => {
+  const { undo, redo } = require("@codemirror/commands");
+  for (const path of localNotes) {
+    const match = /^(> 1\. \p{L}[^\n|]*)\n> 2\. \p{L}[^\n|]*\n> 3\. \p{L}[^\n|]*$/mu.exec(readFileSync(path, "utf8"));
+    if (!match) continue;
+    const view = mountEditor(t, match[0]);
+    const anchor = match[1].length;
+    view.dispatch({ selection: { anchor } });
+    assert.ok(pressReturn(view));
+    const inserted = match[1] + "\n> 2. " + match[0].slice(anchor);
+    const numbers = () => Array.from(view.contentDOM.querySelectorAll(".paperlive-quote-number"), el => el.textContent);
+    assert.ok(view.state.doc.toString() === inserted);
+    assert.deepEqual(numbers(), ["1.", "2.", "3.", "4."]);
+    assert.ok(undo(view) && view.state.doc.toString() === match[0]);
+    assert.deepEqual(numbers(), ["1.", "2.", "3."]);
+    assert.ok(redo(view) && view.state.doc.toString() === inserted);
+    // 光标进入序号后可编辑原始数字，移开后按列表顺序显示。
+    view.dispatch({ selection: { anchor: view.state.doc.line(3).from + 2 } });
+    assert.equal(numbers()[2], "2.");
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    assert.deepEqual(numbers(), ["1.", "2.", "3.", "4."]);
+    assert.ok(pressReturn(view));
+    assert.ok(view.state.doc.toString() === inserted + "\n> 5. ");
+    return;
+  }
+  t.skip("No consecutive numbered items in a blockquote");
+});
+
+if (localNotes?.length) test("quoted list paragraphs retain their parent after a table or code block", t => {
+  const found = new Set();
+  for (const path of localNotes) {
+    const source = readFileSync(path, "utf8");
+    if (!/^[\t ]*> +(?:\||\x60{3}|~{3})/m.test(source)) continue;
+    const parents = [];
+    let after, state;
+    for (const token of markdown.parse(source, {})) {
+      if (token.nesting < 0) parents.pop();
+      const quote = parents.lastIndexOf("blockquote_open");
+      if (token.type === "paragraph_open" && after && quote >= 0 && parents.at(-1) === "list_item_open") {
+        const levels = parents.slice(quote + 1).filter(name => name === "list_item_open").length;
+        if (levels && !found.has(after)) {
+          state ??= editor(source);
+          const number = token.map[0] + 1;
+          const item = state.field(plugin.previewField).index.quotedItems.get(number);
+          assert.equal(item?.level, levels);
+          assert.equal(item.marker, null);
+          found.add(after);
+        }
+      }
+      after = token.type === "table_close" || token.type === "fence" ? token.type : null;
+      if (token.nesting > 0) parents.push(token.type);
+    }
+  }
+  if (!found.size) return t.skip("No quoted list paragraphs following a block");
+  t.diagnostic(Array.from(found).join(", "));
+});
+
 if (localNotes?.length) test("quoted code follows the parent list and quote depth in existing notes", t => {
   let checked = 0, nested = 0;
   for (const path of localNotes) {
@@ -440,10 +568,17 @@ if (localNotes?.length) test("quoted code follows the parent list and quote dept
       const widget = blocks.get(token.map[0] + 1);
       if (!widget) continue; // Mermaid 等由宿主渲染。
       const lists = parents.slice(0, parents.indexOf("blockquote_open")).filter(type => type === "list_item_open").length;
+      const inner = parents.slice(parents.indexOf("blockquote_open")).filter(type => type === "list_item_open").length;
       const depth = parents.filter(type => type === "blockquote_open").length;
       const block = widget.toDOM({ dom: document.body });
       assert.equal(block.style.getPropertyValue("--paperlive-outer-lists"), String(lists));
+      assert.equal(block.style.getPropertyValue("--paperlive-inner-lists"), String(inner));
       assert.equal(block.style.getPropertyValue("--paperlive-quote-depth"), String(depth));
+      // 列表缩进已在代码框外绘制一次。框内保留代码本身的缩进，点击仍回到原文位置。
+      assert.ok(block.querySelector("code").textContent + "\n" === token.content);
+      for (const row of widget.section.rows) {
+        assert.ok(state.sliceDoc(row.at, state.doc.lineAt(row.at).to) === row.body);
+      }
       if (lists) nested++;
       checked++;
     }
@@ -969,24 +1104,26 @@ if (localNotes?.length) test("vertical navigation leaves images and literal brac
 });
 
 if (localNotes?.length) test("Enter inside an existing underline preserves the formatting on both sides", async t => {
-  const { deleteCharBackward } = require("@codemirror/commands");
+  const { deleteCharBackward, undo } = require("@codemirror/commands");
   const samples = new Map();
   for (const path of localNotes) {
     for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
-      const match = /^(> )?<u>\p{Script=Han}{4}[^<>|]*<\/u>/u.exec(line);
+      const match = /^(> (?: {0,3}[-*+] )?)?<u>\p{Script=Han}{4}[^<>|]*<\/u>/u.exec(line);
       if (match) samples.set(match[1] ?? "", line);
     }
   }
   if (!samples.size) return t.skip("No underlined paragraph found");
-  for (const [prefix, doc] of samples) await t.test(prefix ? "quote" : "body", t => {
+  for (const [prefix, doc] of samples) await t.test(prefix.length > 2 ? "quoted list" : prefix ? "quote" : "body", t => {
+    const list = prefix.length > 2;
     const view = mountEditor(t, doc);
     const anchor = prefix.length + 5;
     for (const shiftKey of [false, true]) {
       view.dispatch({ selection: { anchor } });
       assert.ok(pressReturn(view, { shiftKey }));
-      const gap = (shiftKey ? "" : "\n" + prefix.trim()) + "\n" + prefix;
+      const gap = list ? "\n" + (shiftKey ? prefix.replace(/[-*+]/, " ") : prefix) :
+        (shiftKey ? "" : "\n" + prefix.trim()) + "\n" + prefix;
       assert.ok(view.state.doc.toString() === doc.slice(0, anchor) + "</u>" + gap + "<u>" + doc.slice(anchor));
-      assert.ok(deleteCharBackward(view));
+      assert.ok(list && !shiftKey ? undo(view) : deleteCharBackward(view));
       assert.ok(view.state.doc.toString() === doc);
       assert.equal(view.state.selection.main.head, anchor);
     }

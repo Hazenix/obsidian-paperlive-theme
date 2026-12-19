@@ -6,6 +6,8 @@ const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/
 const quotedListMarker = Decoration.mark({ class: "typora-quote-list-marker" });
 const quotedNumber = Decoration.mark({ class: "paperlive-quote-number" });
 const listPadding = Decoration.mark({ class: "paperlive-list-padding" });
+// 空行没有正文能为光标定位。只在此时完全收起缩进，输入文字后恢复原始空格。
+const emptyPadding = Decoration.replace({});
 const quotedListPattern = /^( *)([-+*]|\d{1,9}[.)])( +|$)/;
 const nestedQuotePrefix = Decoration.mark({ class: "paperlive-quote-prefix" });
 const quotedHeadingPattern = /^ {0,3}(#{1,6})[ \t]+/;
@@ -227,9 +229,9 @@ function blockNeighbor(doc, number, step, spacing) {
   return doc.line(adjacent);
 }
 
-function moveToBlockLine(view, line, step, goal, entering) {
+function moveToBlockLine(view, line, step, goal, entering, item) {
   const prefix = (entering?.prefix ?? quoteMarker).exec(line.text)?.[0].length ?? 0;
-  const start = line.from + prefix;
+  const start = line.from + prefix + (item?.width ?? 0);
   const edge = step > 0 ? start : line.to;
   function select(position, assoc) {
     const cursor = EditorSelection.cursor(position, assoc, undefined, goal);
@@ -257,7 +259,7 @@ function moveAcrossBlock(view, index, down) {
   const adjacent = blockNeighbor(doc, line.number, step, index.spacing);
   if (!adjacent) return false;
   const fence = index.fences.get(adjacent.number);
-  if (!fence && !nestedTableLinePattern.test(adjacent.text)) return false;
+  if (!fence && !index.quotedItems.has(adjacent.number) && !nestedTableLinePattern.test(adjacent.text)) return false;
   // 长段落和代码先走完当前行的软折行，才允许进入或离开块。
   const caret = view.coordsAtPos(selection.main.head, selection.main.assoc || step);
   const edge = view.coordsAtPos(down ? line.to : line.from, -step);
@@ -268,7 +270,11 @@ function moveAcrossBlock(view, index, down) {
   const goal = selection.main.goalColumn ?? caret.left - view.contentDOM.getBoundingClientRect().left;
   const entering = index.fences.get(target.number);
   if (entering) return moveToBlockLine(view, doc.line(target.number + step), step, goal, entering);
-  if (!nestedTableLinePattern.test(target.text)) return moveToBlockLine(view, target, step, goal);
+  if (!nestedTableLinePattern.test(target.text)) {
+    // 行首的引用符和列表缩进不占正文宽度。向上走时若落入这段源码，
+    // CodeMirror 会越过整个续行边界，把光标送到再上一行的末尾。
+    return moveToBlockLine(view, target, step, goal, undefined, index.quotedItems.get(target.number));
+  }
   for (const container of view.contentDOM.querySelectorAll(".typora-quote-table")) {
     const table = tableNavigation.get(container);
     if (!table || (down ? table.first : table.last) !== target.number) continue;
@@ -860,10 +866,10 @@ function enableTableEditing(view, container, start, field) {
 }
 
 // 外层列表带着整条引用竖线移动，引用内的列表只需要缩进内容。
-function quoteIndent(line, lists) {
+function quoteIndent(line, lists, inner) {
   const levels = /^[ \t>]*/.exec(line)[0].split(">");
   if (levels.length === 1) return { lists, inner: 0, depth: 0 };
-  return { lists, inner: Math.floor(indentColumns(levels.at(-1)) / 4), depth: levels.length - 1 };
+  return { lists, inner: inner ?? Math.floor(indentColumns(levels.at(-1)) / 4), depth: levels.length - 1 };
 }
 
 function sameIndent(left, right) {
@@ -909,7 +915,7 @@ class NestedTableWidget extends WidgetType {
   }
 }
 
-function getNestedTable(doc, firstLineNumber, lists) {
+function getNestedTable(doc, firstLineNumber, lists, inner) {
   if (firstLineNumber >= doc.lines) return null;
   const header = doc.line(firstLineNumber);
   const headerMatch = nestedTableLinePattern.exec(header.text);
@@ -933,7 +939,7 @@ function getNestedTable(doc, firstLineNumber, lists) {
     to: lastLine.to,
     lastLineNumber: lastLine.number,
     markdown: rows.join("\n"),
-    indent: quoteIndent(headerMatch[1], lists),
+    indent: quoteIndent(headerMatch[1], lists, inner),
   };
 }
 
@@ -968,9 +974,9 @@ function displayBlock(lines, index, from) {
   return null;
 }
 
-// 只去掉开头已有的引用层级，代码中的 > 和缩进仍是代码的一部分。
-function quotePrefix(depth) {
-  return new RegExp("^(?:[ \\t]*>[ \\t]?){" + depth + "}");
+// 代码框内最多去掉开围栏自带的空格，额外的缩进和 > 都是代码。
+function quotePrefix(depth, indent = 0) {
+  return new RegExp("^(?:[ \\t]*>[ \\t]?){" + depth + "}" + (indent ? " {0," + indent + "}" : ""));
 }
 
 // 编辑和阅读共用代码区间。未闭合的引用围栏在离开引用时结束，不能遮住后续正文。
@@ -985,7 +991,8 @@ function codeSections(lines) {
     const opening = /^([ \t]*(?:>[ \t]*)*)(`{3,}|~{3,})[ \t]*([^\s]*)/.exec(line);
     if (!frontmatter && !opening) continue;
     const depth = frontmatter ? 0 : opening[1].split(">").length - 1;
-    const prefix = quotePrefix(depth);
+    const indent = depth ? /^ */.exec(opening[1].replace(quotePrefix(depth), ""))[0].length : 0;
+    const prefix = quotePrefix(depth, indent);
     const close = frontmatter ? /^(?:---|\.\.\.)\s*$/ :
       new RegExp("^[ \\t]*" + opening[2][0] + "{" + opening[2].length + ",}[ \\t]*$");
     const rows = [];
@@ -1011,7 +1018,7 @@ function codeSections(lines) {
     const language = opening?.[3].toLowerCase();
     // Mermaid 等交互块仍由原有处理器接管。
     const preview = closed && depth && rows.length && !/^(mermaid|dataview(js)?|query|ad-.*|tasks|chart)$/.test(language);
-    sections.set(index, { from, to: offset - 1, lastIndex, rows, language, preview, depth });
+    sections.set(index, { from, to: offset - 1, lastIndex, rows, language, preview, depth, indent });
     index = lastIndex;
   }
   return sections;
@@ -1671,6 +1678,12 @@ function createTable(view, line, header) {
   return true;
 }
 
+function nextQuotedMarker(item) {
+  if (!item) return "";
+  if (item.ordinal == null) return item.lead;
+  return item.lead.replace(/\d+/, digits => String(item.ordinal + 1).padStart(digits.length, "0"));
+}
+
 function handleReturn(event, view, field) {
   if (event.key !== "Enter" || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey ||
       event.isComposing || event.keyCode === 229 || view.composing) return false;
@@ -1683,23 +1696,39 @@ function handleReturn(event, view, field) {
       contentDOM.ownerDocument.querySelector(".suggestion-container, .cm-tooltip-autocomplete")) return false;
   const header = index.headers.get(line.number);
   if (header && from === to && from === line.to && !event.shiftKey) return createTable(view, line, header);
-  const prefixLength = index.quotedText[line.number - 1];
-  if (to > line.to || from < line.from + prefixLength || (!prefixLength && !index.body[line.number - 1])) return false;
+  const item = index.quotedItems.get(line.number);
+  const prefixLength = item ? quoteMarker.exec(line.text)[0].length : index.quotedText[line.number - 1];
+  const start = line.from + prefixLength + (item?.width ?? 0);
+  if (to > line.to || from < start || (!prefixLength && !index.body[line.number - 1])) return false;
 
-  // 每一行都保留引用前缀，段落之间另加一个只有 > 的分隔行。前缀本身始终可以编辑。
-  const prefix = line.text.slice(0, prefixLength).trimEnd();
-  if (prefix && !event.shiftKey && line.text.length === prefixLength) return false;
-  const nextLine = prefix ? "\n" + prefix + " " : "\n";
-  let insert = event.shiftKey ? nextLine : "\n" + prefix + nextLine;
+  const prefix = line.text.slice(0, prefixLength);
+  let replaceFrom = from, insert;
+  if (item) {
+    if (event.shiftKey) {
+      // 紧跟在 > 后的一个空格由引用语法占用，不计入列表缩进。
+      insert = "\n" + prefix + (prefix.endsWith(">") ? " " : "") + " ".repeat(item.width);
+    } else if (item.empty && item.marker) {
+      // 空条目按回车只退一层，保留外面的引用。
+      replaceFrom = line.from + prefixLength;
+      insert = nextQuotedMarker(item.parent);
+    } else {
+      insert = "\n" + prefix + nextQuotedMarker(item);
+    }
+  } else {
+    // 段落之间另加一个只有 > 的分隔行。前缀本身始终可以编辑。
+    if (prefix && !event.shiftKey && line.text.length === prefixLength) return false;
+    const quote = prefix.trimEnd();
+    const nextLine = quote ? "\n" + quote + " " : "\n";
+    insert = event.shiftKey ? nextLine : "\n" + quote + nextLine;
+  }
   // Markdown 的段落不能共用一对行内 HTML 标签。
-  const underline = leadingUnderline.exec(line.text.slice(prefixLength));
-  const start = line.from + prefixLength;
+  const underline = leadingUnderline.exec(line.text.slice(start - line.from));
   if (underline && from > start + 3 && to < start + underline[0].length - 4) {
     insert = "</u>" + insert + "<u>";
   }
   view.dispatch({
-    changes: { from, to, insert },
-    selection: { anchor: from + insert.length },
+    changes: { from: replaceFrom, to, insert },
+    selection: { anchor: replaceFrom + insert.length },
     effects: event.shiftKey ? softReturn.of(from + insert.indexOf("\n")) : [],
     scrollIntoView: true,
     userEvent: "input",
@@ -1771,27 +1800,59 @@ class MultilineImageWidget extends WidgetType {
   }
 }
 
+// Markdown 按首项的序号递增。插入条目后只更新显示，保留其他行的原始编号和缩进。
+class QuotedOrdinal extends WidgetType {
+  constructor(label) {
+    super();
+    this.label = label;
+  }
+
+  eq(other) { return this.label === other.label; }
+
+  toDOM(view) {
+    const span = view.dom.ownerDocument.createElement("span");
+    span.className = "paperlive-quote-number";
+    span.textContent = this.label;
+    return span;
+  }
+
+  ignoreEvent() { return false; }
+}
+
 // 子项从父项正文所在的列开始。一个多余空格未必表示嵌套，编号和圆点所需的列数也不同。
-function quotedItem(content, columns) {
-  if (!content.trim()) return null;
+function quotedItem(content, columns, soft) {
+  if (!content.trim()) {
+    const current = columns.at(-1);
+    if (!soft || !current || content.length < current.width || content.length > current.width + 3) return null;
+    return { ...current, width: content.length, marker: null, empty: true };
+  }
   if (/^(?: *[-*_]){3,} *$/.test(content)) {
     columns.length = 0;
     return null;
   }
   const indent = content.match(/^ */)[0].length;
-  while (columns.length && indent < columns[columns.length - 1]) columns.pop();
-  const parent = columns[columns.length - 1] ?? 0;
-  if (indent - parent > 3) return null;
+  let previous;
+  while (columns.length && indent < columns.at(-1).width) previous = columns.pop();
+  const parent = columns.at(-1);
+  if (indent - (parent?.width ?? 0) > 3) return null;
   const match = quotedListPattern.exec(content);
   if (match) {
-    const width = match[0].length;
-    columns.push(width + (match[3] ? 0 : 1));
-    return {
-      level: columns.length, width, indent, size: match[2].length,
+    const item = {
+      level: columns.length + 1, width: match[0].length, indent, size: match[2].length,
+      lead: match[0], parent, empty: match[0].length === content.length,
       marker: match[2].length > 1 ? quotedNumber : quotedListMarker,
     };
+    if (item.marker === quotedNumber) {
+      item.delimiter = match[2].at(-1);
+      item.ordinal = previous?.delimiter === item.delimiter ? previous.ordinal + 1 : Number(match[2].slice(0, -1));
+      const label = item.ordinal + item.delimiter;
+      if (label !== match[2]) item.label = label;
+    }
+    columns.push(match[3] ? item : { ...item, width: item.width + 1 });
+    return item;
   }
-  return parent ? { level: columns.length, width: parent, marker: null } : null;
+  // 续段常会按四列对齐，超过标记宽度的空格也属于行首缩进。
+  return parent ? { ...parent, width: indent, marker: null, empty: false } : null;
 }
 
 function decorateQuote(decorations, from, prefix, depth, item, repair, lists) {
@@ -1806,6 +1867,7 @@ function decorateQuote(decorations, from, prefix, depth, item, repair, lists) {
   }
   decorations.push(nestedQuotePrefix.range(from, start));
   if (item) {
+    const padding = item.empty ? emptyPadding : listPadding;
     classes.push("paperlive-quote-item", "paperlive-quote-level-" + Math.min(item.level, 3));
     styles.push("--paperlive-list-depth:" + item.level);
     if (item.marker) {
@@ -1814,11 +1876,16 @@ function decorateQuote(decorations, from, prefix, depth, item, repair, lists) {
       const markerEnd = markerStart + item.size;
       if (item.indent) decorations.push(listPadding.range(start, markerStart));
       decorations.push(item.marker.range(markerStart, markerEnd));
-      if (markerEnd < start + item.width) decorations.push(listPadding.range(markerEnd, start + item.width));
+      if (item.label) {
+        decorations.push(Decoration.replace({
+          widget: new QuotedOrdinal(item.label), reveal: "ordinal",
+        }).range(markerStart, markerEnd));
+      }
+      if (markerEnd < start + item.width) decorations.push(padding.range(markerEnd, start + item.width));
     } else {
       // 续行完全依靠行内边距缩进，避免把空格计入引用标记的宽度。
       classes.push("paperlive-quote-continuation");
-      decorations.push(listPadding.range(start, start + item.width));
+      decorations.push(padding.range(start, start + item.width));
     }
   }
   decorations.push(Decoration.line({
@@ -1878,6 +1945,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   const lines = text.split("\n");
   const body = new Uint8Array(lines.length);
   const quotedText = new Uint32Array(lines.length);
+  const quotedItems = new Map();
   const linkLines = new Set();
   const spacing = new Set();
   const ambiguous = new Set();
@@ -1885,7 +1953,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   const fences = new Map();
   // 只索引插件折叠的两个边界。块内方向键、普通围栏和提示块仍交给编辑器。
   function addFences(firstIndex, block) {
-    const prefix = quotePrefix(block.depth);
+    const prefix = quotePrefix(block.depth, block.indent);
     fences.set(firstIndex + 1, { step: 1, prefix });
     fences.set(block.lastIndex + 1, { step: -1, prefix });
   }
@@ -1937,15 +2005,20 @@ function indexDocument(doc, plugin, notePath, softReturns) {
     const content = quote && !inCallout ? line.slice(quote[0].length) : "";
     if (depth !== previousDepth || inCallout) listColumns.length = 0;
     previousDepth = depth;
+    const beforeSoft = softReturns.has(from - 1);
+    const afterSoft = softReturns.has(from + line.length);
+    const soft = beforeSoft || afterSoft;
+    // 引用中的代码、公式与表格可能属于某个列表项。只按块首的缩进调整层级，
+    // 不让块内源码或结束围栏清空列表，否则后续正文会回到引用的最左端。
+    const item = quote && !inCallout ? quotedItem(content, listColumns, soft) : null;
     const section = sections.get(index);
     if (section) {
-      listColumns.length = 0;
       if (section.preview) {
         if (!inCallout) addFences(index, section);
         decorations.push(Decoration.replace({
           block: true,
           reveal: "quoted-code",
-          widget: new QuotedCodeWidget(section, quoteIndent(line, lists)),
+          widget: new QuotedCodeWidget(section, quoteIndent(line, lists, item?.level)),
         }).range(from, section.to));
       }
       start = section.to + 1;
@@ -1954,29 +2027,37 @@ function indexDocument(doc, plugin, notePath, softReturns) {
     }
     const math = blocks.get(index);
     if (math) {
-      listColumns.length = 0;
       if (!inCallout) addFences(index, math);
       decorations.push(Decoration.replace({
         block: true,
         inclusive: true,
         reveal: math.quoted ? "quoted-math" : "block-math",
-        widget: new FormulaWidget(text.slice(from, math.to), math, math.quoted ? quoteIndent(line, lists) : undefined),
+        widget: new FormulaWidget(text.slice(from, math.to), math, math.quoted ? quoteIndent(line, lists, item?.level) : undefined),
       }).range(from, math.to));
       index = math.lastIndex;
       start = math.to + 1;
       continue;
     }
     body[index] = Number(isBodyLine(line));
-    const item = quote && !inCallout ? quotedItem(content, listColumns) : null;
+    if (item && item.lead.endsWith(" ")) {
+      const bodyText = content.slice(item.width);
+      if (isBodyLine(bodyText) && !/^(?:\[[^\]]?\](?:\s|$)|\x60{3}|~{3})/.test(bodyText)) {
+        quotedItems.set(index + 1, item);
+        // 只在同一条目的连续正文间跳过引用符与缩进。退格不能跨过其他条目或段落。
+        const previous = quotedItems.get(index);
+        if (!item.marker && previous && previous.level === item.level &&
+            lines[index - 1].indexOf(">") === line.indexOf(">")) {
+          const before = lines[index - 1].replace(quoteMarker, "").slice(previous.width);
+          boundaries.push(textBoundary(before, bodyText, from - 1, from + quote[0].length + item.width));
+        }
+      }
+    }
     if (quote && !inCallout && !item) {
       // 兼容 >正文 和 >  正文。更多缩进可能是代码或列表续行。
       const paragraph = content.replace(/^ /, "");
       if (isBodyLine(paragraph)) quotedText[index] = quote[0].length;
     }
     if (!line.trim() || /^(?:[ \t]*>)+[ \t]*$/.test(line)) {
-      const beforeSoft = softReturns.has(from - 1);
-      const afterSoft = softReturns.has(from + line.length);
-      const soft = beforeSoft || afterSoft;
       // 单独的换行已经能由 Markdown 表示。只记住与空行相邻、重开时会混淆的换行符。
       if (beforeSoft) ambiguous.add(from - 1);
       if (afterSoft) ambiguous.add(from + line.length);
@@ -2001,6 +2082,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
           lastSeparator = index;
         }
       }
+      if (item) decorateQuote(decorations, from, quote[0], depth, item, repairQuote, lists);
       if (!quotedText[index] || lastSeparator === index) continue;
     }
 
@@ -2024,7 +2106,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
 
     let table;
     if (!inCallout && line.includes("|")) {
-      if (quote) table = getNestedTable(doc, index + 1, lists);
+      if (quote) table = getNestedTable(doc, index + 1, lists, item?.level);
       else table = nextListTable?.from === from ? nextListTable : listTableAt(index);
     }
     if (table) {
@@ -2108,7 +2190,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   }
   return {
     decorations: Decoration.set(decorations, true), boundaries: Decoration.set(boundaries),
-    outer: Decoration.set(outer, true), body, quotedText, linkLines, softReturns, fences, spacing, headers,
+    outer: Decoration.set(outer, true), body, quotedText, quotedItems, linkLines, softReturns, fences, spacing, headers,
     notePath, ambiguous: [...ambiguous],
     breakSignature: notePath && ambiguous.size ? layoutFingerprint(text) : null,
   };
@@ -2177,7 +2259,7 @@ function showSelection(index, selection, add) {
         return !selection.ranges.some(range => range.empty && range.head >= from && range.head <= to);
       }
       return !selection.ranges.some(range => {
-        if (decoration.spec.block) return range.from <= to && range.to >= from;
+        if (decoration.spec.block || reveal === "ordinal") return range.from <= to && range.to >= from;
         if (reveal === "marker") return range.from < to && range.to >= from;
         return range.from < to && range.to > from;
       });

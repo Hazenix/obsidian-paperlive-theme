@@ -67,9 +67,9 @@ To restore Link Favicons icons in notes, use the CSS snippet below. 如需恢复
 body { --paperlive-favicon-display: inline-block; }
 ```
 
-Obsidian handles Markdown parsing and the Enter key in lists and code blocks. Some active syntax markers and complex nested blocks can differ from Typora. Native callouts such as `> [!tip]` retain their Obsidian behavior.
+In quoted lists, Enter adds an item and Shift+Enter continues the current item. Press Enter on an empty item to move up one level. Obsidian handles lists outside quotes, code blocks and native callouts such as `> [!tip]`. Active syntax markers and complex nested blocks can still differ from Typora.
 
-Markdown 解析以及列表和代码块的回车行为仍由 Obsidian 控制。当前编辑位置的语法标记和复杂嵌套块可能与 Typora 有差异。`> [!tip]` 等提示块保留 Obsidian 的原生交互。
+引用中的列表按 **Enter** 续写下一项，按 **Shift+Enter** 在当前项内换行。空条目按 **Enter** 退一层。引用外的列表、代码块和 `> [!tip]` 等提示块保留 Obsidian 的原生交互。当前编辑位置的语法标记和复杂嵌套块仍可能与 Typora 有差异。
 
 ## Privacy and license / 隐私与许可
 
