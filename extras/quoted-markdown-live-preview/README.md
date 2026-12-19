@@ -65,6 +65,10 @@ Use ↑ or ↓ to enter a standalone equation or quoted code block. The caret sk
 
 Two consecutive Shift+Enter presses keep the middle line editable, including after undo and redo. To keep these breaks when you reopen a note, the plugin remembers ambiguous line breaks in Obsidian's vault-local storage. Only numeric offsets and fingerprints of the path and content are cached. No markers are added to Markdown.
 
+Before an ATX heading, one or two blank lines in existing Markdown form one heading gap. Moving the caret into the gap reveals the original lines. Explicit soft breaks stay editable.
+
+已有笔记中，井号标题前的一行或两行空白显示为同一段标题间距。用左右键移入间距时，原来的空行会展开。更长的留白仍保留完整的空段。
+
 连续按两次 Shift+Enter 后，光标可以停在中间的空行。撤销、重做或删除后再撤销，都会恢复原来的落点。原文件在本机重新打开时，路径和正文都匹配才会恢复这些换行。
 
 两次软换行和一次分段可能生成完全相同的 Markdown。插件仅在 Obsidian 当前库的本机存储中记住可能混淆的换行位置、路径和内容的校验值，不保存正文或明文路径，也不在笔记里添加隐藏字符。最多记住最近 64 篇，每篇最多 512 个换行位置。跨设备、文件改名、超出缓存范围或本机缓存不可用时，重新打开按 Markdown 本身排版。

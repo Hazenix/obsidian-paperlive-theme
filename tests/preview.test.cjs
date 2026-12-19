@@ -63,7 +63,15 @@ if (localNotes?.length) test("existing notes keep a caret stop between separator
       if (value.spec.reveal !== "spacing" && !value.spec.paragraphGap) return;
       const line = state.doc.lineAt(from);
       assert.ok(line.number > previous + 1, "Adjacent separators at line " + line.number);
-      assert.ok(from === line.from && to === line.to);
+      const end = state.doc.lineAt(to);
+      assert.ok(from === line.from && to === end.to);
+      if (end.number !== line.number) {
+        assert.equal(end.number, line.number + 1);
+        assert.equal(line.length + end.length, 0);
+        assert.equal(value.spec.widget.className, "paperlive-block-space paperlive-space-heading");
+        assert.ok(/^ {0,3}#{1,6}[ \t]/.test(state.doc.line(end.number + 1).text));
+        positions.push(to);
+      }
       const inList = value.spec.widget.lists > 0;
       if (inList) {
         // 列表下的引用允许制表符和超过三列的缩进。分隔行仍须与相邻行处于同一列表。
@@ -83,7 +91,7 @@ if (localNotes?.length) test("existing notes keep a caret stop between separator
           assert.ok(prefix.split(">").length - 1 >= depth);
         }
       }
-      previous = line.number;
+      previous = end.number;
       separators++;
       if (value.spec.reveal === "spacing") positions.push(from);
     });
@@ -269,6 +277,53 @@ if (localNotes?.length) test("reading keeps repeated spaces from existing paragr
   }
   if (!runs) return t.skip("No repeated spaces inside paragraphs");
   t.diagnostic(runs + " runs in " + blocks + " paragraphs or list items");
+});
+
+if (localNotes?.length) test("existing heading gaps collapse without swallowing explicit returns", async t => {
+  const { deleteCharBackward, undo, redo } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    const lines = readFileSync(path, "utf8").split(/\r?\n/);
+    for (let i = 1; i < lines.length; i++) {
+      if (!/^#{1,6} \S/.test(lines[i])) continue;
+      let start = i - 1;
+      while (start > 0 && !lines[start]) start--;
+      const gap = i - start - 1;
+      const kind = /^#{1,6} \S/.test(lines[start]) ? "heading" : /^\p{Script=Han}{3}/u.test(lines[start]) ? "body" : null;
+      if (!kind || lines[start].includes("|") || gap > 4 || (kind === "heading" && gap !== 2)) continue;
+      const key = kind + "-" + gap;
+      if (!samples.has(key)) samples.set(key, { gap, kind, text: lines.slice(start, i + 1).join("\n") });
+    }
+  }
+  if (!samples.size) return t.skip("No headings next to paragraphs or headings");
+  for (const [name, { gap, kind, text }] of samples) await t.test(name, t => {
+    const view = mountEditor(t, text);
+    const count = () => view.contentDOM.querySelectorAll(".cm-line").length;
+    assert.equal(count(), 2 + Math.max(0, Math.floor((gap - 1) / 2)));
+    if (gap) assert.equal(view.contentDOM.querySelectorAll(".paperlive-space-heading").length, 1);
+    for (let number = 2; number <= gap + 1; number++) {
+      const anchor = view.state.doc.line(number).from;
+      view.dispatch({ selection: { anchor } });
+      if (gap === 2) assert.ok([...view.contentDOM.querySelectorAll(".paperlive-gap")].some(line => view.posAtDOM(line) === anchor));
+    }
+    view.dispatch({ selection: { anchor: view.state.doc.line(1).to } });
+    assert.ok(view.state.doc.toString() === text);
+    if (kind === "heading") return;
+    for (const shiftKey of [false, true]) {
+      const initial = count();
+      assert.ok(pressReturn(view, { shiftKey }));
+      const head = view.state.selection.main.head;
+      assert.equal(view.state.doc.lineAt(head).number, shiftKey ? 2 : 3);
+      view.dispatch({ selection: { anchor: 0 } });
+      assert.ok(count() >= initial + 1);
+      assert.ok(undo(view));
+      assert.ok(view.state.doc.toString() === text);
+      assert.ok(redo(view));
+      view.dispatch({ selection: { anchor: head } });
+      assert.ok(deleteCharBackward(view));
+      assert.ok(view.state.doc.toString() === text);
+    }
+  });
 });
 
 if (localNotes?.length) test("Enter at a line start keeps the original line break before the new paragraph", async t => {

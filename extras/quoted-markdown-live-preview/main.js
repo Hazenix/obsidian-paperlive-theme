@@ -224,7 +224,7 @@ function cellEdge(input, last) {
 // 只跨过插件实际收起的间距。连续空行和 Shift+Enter 产生的空行仍然可以停留。
 function blockNeighbor(doc, number, step, spacing) {
   let adjacent = number + step;
-  if (spacing.has(adjacent)) adjacent += step;
+  while (spacing.has(adjacent)) adjacent += step;
   if (adjacent < 1 || adjacent > doc.lines) return null;
   return doc.line(adjacent);
 }
@@ -1551,6 +1551,14 @@ function quoteDepth(line) {
   return marker ? marker[0].split(">").length - 1 : 0;
 }
 const blockSpaces = new Map();
+function spaceDecoration(kind, depth, lists) {
+  const key = depth + "-" + lists + "-" + kind;
+  if (!blockSpaces.has(key)) {
+    blockSpaces.set(key, Decoration.replace({ block: true, widget: new BlockSpace(kind, depth, lists), reveal: "spacing" }));
+  }
+  return blockSpaces.get(key);
+}
+
 function blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists }) {
   let before = lines[index - 1];
   let after = lines[index + 1];
@@ -1583,11 +1591,7 @@ function blockSpace(lines, index, { inCallout, lists, besideListTable, outerList
   } else if (listItem.test(before) && listItem.test(after)) kind = "list";
   else if (!depth && ![before, after].some(text =>
     listItem.test(text) || quoteMarker.test(text) || /^(?:\\\[|\\\]|\$\$|!\[)/.test(text))) return null;
-  const key = depth + "-" + lists + "-" + kind;
-  if (!blockSpaces.has(key)) {
-    blockSpaces.set(key, Decoration.replace({ block: true, widget: new BlockSpace(kind, depth, lists), reveal: "spacing" }));
-  }
-  return blockSpaces.get(key);
+  return spaceDecoration(kind, depth, lists);
 }
 
 // 连按两次 Shift+Enter 与按一次 Enter 的文件内容相同，不向笔记写隐藏字符。
@@ -1782,6 +1786,11 @@ function handleReturn(event, view, field) {
     // 在原有单换行后分段，三个换行中只有后两个属于新段落。
     // 若从前往后直接配对，上一行的光标落点会被吞掉，退格也只会删掉一个换行。
     effects.push(softReturn.of(line.from - 1));
+  }
+  // 原本紧接着标题时，末尾的换行属于标题前的单换行。不要把用户新建的空段一起收起。
+  if (!event.shiftKey && !prefix && to === line.to && line.number < state.doc.lines &&
+      headingStart.test(state.doc.line(line.number + 1).text)) {
+    effects.push(softReturn.of(from + insert.length));
   }
   view.dispatch({
     changes: { from: replaceFrom, to, insert },
@@ -2135,6 +2144,20 @@ function indexDocument(doc, plugin, notePath, softReturns) {
       if (afterSoft) ambiguous.add(from + line.length);
       // 连续空行里，块间距和段间距共用同一个限制。每两个间距之间必须留一行给光标。
       const canSpace = !soft && index > lastSeparator + 1;
+      // Typora 把标题前剩下的一至两个空行排成同一段间距。只合并最后一对，
+      // 让前面的完整空段保持可见。选中任一空行时，showSelection 会展开整个间距。
+      if (canSpace && index > 0 && index + 2 < lines.length && !line && lines[index + 1] === "" &&
+          headingStart.test(lines[index + 2]) && !softReturns.has(from + 1)) {
+        decorations.push(blankLine.range(from), blankLine.range(from + 1));
+        decorations.push(spaceDecoration("heading", 0, 0).range(from, from + 1));
+        spacing.add(index + 1);
+        spacing.add(index + 2);
+        body[index + 1] = 1;
+        index++;
+        start++;
+        lastSeparator = index;
+        continue;
+      }
       if (!line && body[index - 1] && index + 1 < lines.length && isBodyLine(lines[index + 1]) && canSpace) {
         // 每对换行只合并一次。其余空行可以正常输入，退格和左右键一次跨过完整的分隔符。
         body[index] = 0;
