@@ -13,6 +13,7 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 单层引用的正文中按 Enter | 在引用内另起一段，中间自动留一行 `>` |
 | 单层引用的正文中按 Shift+Enter | 直接续写下一行，自动保留 `> ` 前缀 |
 | 普通引用的下一行开头按退格 | 合并两行，同时移除多余的引用标记 |
+| 按上下键经过 Markdown 链接 | 保持网址和文件路径收起，避免临时折行。点击链接文字或用左右键进入编辑 |
 | 点击 `\(…\)` 或 `\[…\]` 公式 | 编辑该处 TeX，移开光标后恢复排版 |
 | 编辑独占多行的 `\[…\]` 公式 | 在源码下同步预览结果，离开后只显示排版结果 |
 | 点击引用里的代码 | 光标进入对应源码行，保留缩进和代码里的大于号 |
@@ -24,6 +25,8 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | Option / Alt + 单击引用表格 | 展开整张表的 Markdown，可调整列对齐或增减行列 |
 
 In Live Preview, Enter starts a paragraph and Shift+Enter adds a single line break. Both keys continue plain text in single-level blockquotes. Backspace at the start of the next quoted line joins the text in one step. On an empty quoted line, Enter uses Obsidian's built-in behavior.
+
+Moving up or down across a Markdown link keeps its destination folded. Click the label or move horizontally to edit the link.
 
 正文换行只在实时阅览中生效。空引用行上的 Enter、输入法选字、列表续写、嵌套引用、提示块、代码块和普通表格沿用 Obsidian 的按键行为。引用中的长列表项折行时，后续文字与首行正文对齐。
 

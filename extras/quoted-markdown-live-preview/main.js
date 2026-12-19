@@ -905,6 +905,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   const lines = text.split("\n");
   const body = new Uint8Array(lines.length);
   const quotedText = new Uint8Array(lines.length);
+  const linkLines = new Set();
   const sections = codeSections(lines);
   const blocks = indexBlocks(lines, sections);
   const formulas = findMath(text, sections);
@@ -1014,6 +1015,10 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         }
       }
     }
+    if (!inCallout && line.includes("](") && !line.includes("`") &&
+        (body[index] || quotedText[index] || listItem.test(content || line))) {
+      linkLines.add(index + 1);
+    }
     const heading = quotedHeadingPattern.exec(line);
     if (heading) {
       const level = heading[1].length;
@@ -1051,11 +1056,34 @@ function indexDocument(doc, plugin, notePath, softReturns) {
       }).range(formula.from, formula.to));
     }
   }
-  return { decorations: Decoration.set(decorations, true), boundaries: Decoration.set(boundaries), body, quotedText, softReturns };
+  return {
+    decorations: Decoration.set(decorations, true), boundaries: Decoration.set(boundaries),
+    body, quotedText, linkLines, softReturns,
+  };
 }
 
-function showSelection(index, selection) {
-  const add = [];
+// 上下键路过链接时，展开的长网址会产生临时折行，离开时下一行又回到同一高度。
+// 只折叠当前链接的语法，不截获方向键。点击、横移或开始编辑后由原生编辑器显示源码。
+const linkSyntax = Decoration.replace({});
+// 只处理普通 Markdown 链接和一层配对括号，不隐藏图片、转义标记或双链。
+const inlineLink = /(?<![!\\\[])\[([^\[\]]+)\]\((?:\\.|[^\s()\\]|\((?:\\.|[^()\\])*\))+\)/g;
+function linkAtCaret(state, index) {
+  const { main, ranges } = state.selection;
+  if (!main.empty || ranges.length !== 1) return [];
+  const line = state.doc.lineAt(main.head);
+  if (!index.linkLines.has(line.number)) return [];
+  for (const match of line.text.matchAll(inlineLink)) {
+    const from = line.from + match.index;
+    const endLabel = from + match[1].length + 1;
+    const to = from + match[0].length;
+    if ((main.head >= from && main.head <= endLabel) || main.head === to) {
+      return [linkSyntax.range(from, from + 1), linkSyntax.range(endLabel, to)];
+    }
+  }
+  return [];
+}
+
+function showSelection(index, selection, add) {
   const { main } = selection;
   if (selection.ranges.length === 1 && main.empty) {
     index.between(main.head, main.head, (from, to, decoration) => {
@@ -1087,14 +1115,15 @@ function showSelection(index, selection) {
 
 const editorFocus = StateEffect.define();
 
-function previewState(index, selection, focused) {
+function previewState(index, selection, focused, extra = []) {
   // 切到另一个分栏后，Obsidian 仍保留旧选区。此时只收起预览源码，不调整光标或撤销栈。
-  return { index, focused, visible: focused ? showSelection(index.decorations, selection) : index.decorations };
+  return { index, focused, visible: focused ? showSelection(index.decorations, selection, extra) : index.decorations };
 }
 
 module.exports = class QuoteListLivePreview extends Plugin {
   async onload() {
     await loadMathJax();
+    const verticalMoves = new WeakSet();
     const build = (state, focused = true, softReturns = new Set()) => {
       if (!state.field(editorLivePreviewField, false)) return null;
       const info = editorInfoField && state.field(editorInfoField, false);
@@ -1112,7 +1141,8 @@ module.exports = class QuoteListLivePreview extends Plugin {
           return build(state, focused, mapSoftReturns(value?.index.softReturns, transaction));
         }
         if (!value || (!transaction.selection && !focus)) return value;
-        return previewState(value.index, state.selection, focused);
+        const moving = transaction.selection && verticalMoves.has(transaction.startState);
+        return previewState(value.index, state.selection, focused, moving ? linkAtCaret(state, value.index) : []);
       },
       provide: field => Prec.highest(EditorView.decorations.from(field, value => value?.visible ?? Decoration.none)),
     });
@@ -1121,7 +1151,16 @@ module.exports = class QuoteListLivePreview extends Plugin {
       field,
       EditorView.atomicRanges.of(view => view.state.field(field, false)?.index.boundaries ?? Decoration.none),
       Prec.highest(EditorView.domEventHandlers({
-        keydown: (event, view) => handleReturn(event, view, field),
+        keydown(event, view) {
+          if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !event.isComposing && !view.composing &&
+              !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+            // 仅标记同一个按键触发的选区变化。补全菜单或文档边缘可能消耗本次按键。
+            const start = view.state;
+            verticalMoves.add(start);
+            Promise.resolve().then(() => verticalMoves.delete(start));
+          }
+          return handleReturn(event, view, field);
+        },
       })),
       EditorView.focusChangeEffect?.of((state, focused) =>
         state.field(field, false) ? editorFocus.of(focused) : null) ?? [],

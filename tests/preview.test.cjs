@@ -211,6 +211,33 @@ if (localNotes?.length) test("existing quotes split, rejoin and keep structural 
   });
 });
 
+if (localNotes?.length) test("vertical navigation keeps existing link targets collapsed until editing", async t => {
+  const samples = new Map();
+  for (const path of localNotes) {
+    for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+      const match = /^(> )?(- )?\[([^\[\]\x60]+)\]\(([^\s()\x60|]+)\) *$/.exec(line);
+      if (!match) continue;
+      const type = match[4].startsWith("http") ? "web" : "local";
+      samples.set([type, match[1] ? "quote" : "body", match[2] ? "list" : "text"].join(" "), match);
+    }
+  }
+  if (!samples.size) return t.skip("No single-line Markdown link found");
+  for (const [kind, [doc, quote = "", bullet = "", label]] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, doc);
+    const at = doc.indexOf("[") + 2;
+    const visible = () => view.contentDOM.textContent.trimEnd();
+    // jsdom 没有排版引擎。用原文中链接的实际位置作为方向键命令的目标。
+    for (const key of ["ArrowDown", "ArrowUp"]) {
+      view.contentDOM.dispatchEvent(new document.defaultView.KeyboardEvent("keydown", { key, bubbles: true }));
+      view.dispatch({ selection: { anchor: at }, userEvent: "select" });
+      assert.ok(visible() === quote + bullet + label);
+      view.dispatch({ selection: { anchor: at + 1 }, userEvent: "select.pointer" });
+      assert.ok(visible() === doc.trimEnd());
+      assert.ok(view.state.doc.toString() === doc);
+    }
+  });
+});
+
 if (localNotes?.length) test("Enter inside an existing underline preserves the formatting on both sides", async t => {
   const { deleteCharBackward } = require("@codemirror/commands");
   const samples = new Map();
