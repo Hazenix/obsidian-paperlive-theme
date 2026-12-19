@@ -9,6 +9,7 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 操作 | 结果 |
 | --- | --- |
 | 正文中按 Enter | 另起一段，写入两个换行符，上下键直接跨过段间留白 |
+| 已有换行的行首按 Enter | 保留原来的换行。按 ↑ 回到原来的行首，按一次退格可撤掉新分段 |
 | 正文中按 Shift+Enter | 在段内换行，写入一个换行符，保持正常行高 |
 | 引用的正文中按 Enter | 在同层引用内另起一段，分隔行保留对应数量的 `>` |
 | 引用的正文中按 Shift+Enter | 直接续写下一行，自动保留原有引用前缀。新行和自动折行都与正文左侧对齐 |
@@ -39,6 +40,10 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | Option / Alt + 单击嵌套表格 | 展开整张表的 Markdown，可调整列对齐或增减行列 |
 
 In Live Preview, Enter starts a paragraph and Shift+Enter adds a single line break. Both keys preserve the current quote depth. Backspace joins consecutive lines at the same depth in one step. On an empty quoted line, Enter uses Obsidian's built-in behavior.
+
+Pressing Enter at the start of a line keeps the preceding line break. Backspace removes the new paragraph break in one step. Reading View preserves consecutive spaces between words in paragraphs and list items.
+
+阅读视图保留段落和列表项中文字之间的连续空格，包括粗体和行内代码旁的空格。换行数量和复制出的文本保持原样。
 
 In wrapped quotes, ↑ and ↓ follow each visual line. At the left edge the caret stays after the quote or list marker. New blank lines in a quote align with the text above.
 

@@ -1222,6 +1222,37 @@ class FormulaWidget extends WidgetType {
   }
 }
 
+// 有的渲染器会在 <br> 后保留换行字符。若整段使用 pre-wrap，会多显示一行。
+// 只标记正文内部连续的普通空格，保留 Markdown、复制文本和原有换行节点。
+function preserveReadingSpaces(element) {
+  if (!element.textContent.includes("  ")) return;
+  const doc = element.ownerDocument;
+  const walker = doc.createTreeWalker(element, 4);
+  const ranges = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.data.includes("  ")) continue;
+    const parent = node.parentElement;
+    if (!parent?.closest("p, li") ||
+        parent.closest("code, pre, script, style, textarea, mjx-container, .math, .paperlive-math, .cm-editor, .paperlive-spaces")) continue;
+    for (const match of node.data.matchAll(/ {2,}/g)) {
+      // 加粗文字、链接或行内代码会把同一行拆成多个节点。排除换行边界的缩进。
+      const end = match.index + match[0].length;
+      const before = node.data[match.index - 1] ?? node.previousSibling?.textContent?.at(-1);
+      const after = node.data[end] ?? node.nextSibling?.textContent?.[0];
+      if (!before || !after || /\s/.test(before + after)) continue;
+      const range = doc.createRange();
+      range.setStart(node, match.index);
+      range.setEnd(node, end);
+      ranges.push(range);
+    }
+  }
+  for (const range of ranges.reverse()) {
+    const spaces = doc.createElement("span");
+    spaces.className = "paperlive-spaces";
+    range.surroundContents(spaces);
+  }
+}
+
 // 部分版本返回整篇文档，部分渲染器只传当前段。必须按段定位，避免把后面的 f(x) 当作前一段的 x。
 const readingSources = new WeakMap();
 function renderReadingMath(element, context) {
@@ -1744,10 +1775,18 @@ function handleReturn(event, view, field) {
   if (underline && from > start + 3 && to < start + underline[0].length - 4) {
     insert = "</u>" + insert + "<u>";
   }
+  const effects = [];
+  if (event.shiftKey) {
+    effects.push(softReturn.of(from + insert.indexOf("\n")));
+  } else if (!item && from === start && line.number > 1 && !index.spacing.has(line.number - 1)) {
+    // 在原有单换行后分段，三个换行中只有后两个属于新段落。
+    // 若从前往后直接配对，上一行的光标落点会被吞掉，退格也只会删掉一个换行。
+    effects.push(softReturn.of(line.from - 1));
+  }
   view.dispatch({
     changes: { from: replaceFrom, to, insert },
     selection: { anchor: replaceFrom + insert.length },
-    effects: event.shiftKey ? softReturn.of(from + insert.indexOf("\n")) : [],
+    effects,
     scrollIntoView: true,
     userEvent: "input",
   });
@@ -2101,6 +2140,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         body[index] = 0;
         boundaries.push(textBoundary(lines[index - 1], lines[index + 1], from - 1, from + 1));
         decorations.push(paragraphGap.range(from));
+        spacing.add(index + 1);
         lastSeparator = index;
       } else {
         decorations.push(blankLine.range(from));
@@ -2379,6 +2419,9 @@ module.exports = class QuoteListLivePreview extends Plugin {
       EditorView.focusChangeEffect?.of((state, focused) =>
         state.field(field, false) ? editorFocus.of(focused) : null) ?? [],
     ]);
-    this.registerMarkdownPostProcessor(renderReadingMath);
+    this.registerMarkdownPostProcessor(async (element, context) => {
+      await renderReadingMath(element, context);
+      preserveReadingSpaces(element);
+    });
   }
 };

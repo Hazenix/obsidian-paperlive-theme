@@ -240,6 +240,89 @@ if (localNotes?.length) test("existing quotes split, rejoin and keep structural 
   });
 });
 
+if (localNotes?.length) test("reading keeps repeated spaces from existing paragraphs and list items without duplicating line breaks", async t => {
+  const renderer = require("markdown-it")({ breaks: true });
+  let runs = 0, blocks = 0;
+  for (const path of localNotes) {
+    const tokens = renderer.parse(readFileSync(path, "utf8"), {});
+    for (const [i, token] of tokens.entries()) {
+      const parent = tokens[i - 1];
+      if (token.type !== "inline" || parent?.type !== "paragraph_open") continue;
+      const spaces = token.children.filter(child => child.type === "text")
+        .flatMap(child => child.content.match(/ {2,}/g) ?? []);
+      if (!spaces.length) continue;
+      const root = document.createElement("div");
+      const block = root.appendChild(document.createElement(parent.hidden ? "li" : "p"));
+      block.innerHTML = renderer.renderer.renderInline(token.children, renderer.options, {});
+      const before = root.textContent;
+      const breaks = root.querySelectorAll("br").length;
+      const context = { getSectionInfo: () => null };
+      await plugin.process(root, context);
+      await plugin.process(root, context);
+      const marked = root.querySelectorAll(".paperlive-spaces");
+      assert.deepEqual(Array.from(marked, node => node.textContent), spaces);
+      assert.equal(root.querySelectorAll("br").length, breaks);
+      assert.ok(root.textContent === before);
+      runs += spaces.length;
+      blocks++;
+    }
+  }
+  if (!runs) return t.skip("No repeated spaces inside paragraphs");
+  t.diagnostic(runs + " runs in " + blocks + " paragraphs or list items");
+});
+
+if (localNotes?.length) test("Enter at a line start keeps the original line break before the new paragraph", async t => {
+  const { cursorCharBackward, cursorCharForward, deleteCharBackward, undo, redo } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    const lines = readFileSync(path, "utf8").split(/\r?\n/);
+    for (let n = 1; n < lines.length; n++) {
+      const prev = lines[n - 1], next = lines[n];
+      if (!/^\p{Script=Han}{3}/u.test(prev) || prev.includes("|")) continue;
+      const kind = next === "" ? "blank" : /^\p{Script=Han}{3}/u.test(next) && !next.includes("|") ? "text" : null;
+      if (kind && !samples.has(kind)) samples.set(kind, { source: lines.slice(n - 1, n + 1).join("\n"), start: prev.length + 1 });
+      if (samples.size === 2) break;
+    }
+    if (samples.size === 2) break;
+  }
+  if (!samples.size) return t.skip("No adjacent text lines found");
+  for (const [kind, { source, start }] of samples) await t.test(kind, async t => {
+    const storage = new Map();
+    async function open(text) {
+      const instance = new pluginModule.exports();
+      instance.app = {
+        loadLocalStorage: key => structuredClone(storage.get(key)),
+        saveLocalStorage: (key, value) => storage.set(key, structuredClone(value)),
+      };
+      await instance.onload();
+      return mountEditor(t, text, true, instance.extension, fileInfo);
+    }
+    const view = await open(source);
+    view.dispatch({ selection: { anchor: start } });
+    for (let count = 1; count <= 3; count++) {
+      assert.ok(pressReturn(view));
+      const end = start + count * 2;
+      assert.equal(view.state.selection.main.head, end);
+      assert.ok(cursorCharBackward(view));
+      assert.equal(view.state.selection.main.head, end - 2);
+      assert.ok(cursorCharForward(view));
+      assert.equal(view.state.selection.main.head, end);
+    }
+    const written = view.state.doc.toString();
+    view.destroy();
+    const reopened = await open(written);
+    reopened.dispatch({ selection: { anchor: start + 6 } });
+    for (let count = 0; count < 3; count++) assert.ok(deleteCharBackward(reopened));
+    assert.equal(reopened.state.selection.main.head, start);
+    assert.ok(reopened.state.doc.toString() === source);
+    assert.ok(undo(reopened));
+    assert.ok(cursorCharBackward(reopened));
+    assert.equal(reopened.state.selection.main.head, start + 4);
+    assert.ok(redo(reopened));
+    assert.ok(reopened.state.doc.toString() === source);
+  });
+});
+
 if (localNotes?.length) test("undo and redo preserve soft line stops in existing text and blockquotes", async t => {
   const { undo, redo, cursorCharBackward, cursorCharForward } = require("@codemirror/commands");
   const samples = new Map();
