@@ -249,17 +249,22 @@ function landOnText(transaction, field) {
   return [transaction, { selection: EditorSelection.create([corrected]) }];
 }
 
+function hitVisualRow(view, edge, step, goal) {
+  const row = view.coordsAtPos(edge, step);
+  if (!row || row.bottom <= row.top) return null;
+  const x = view.contentDOM.getBoundingClientRect().left + goal;
+  const point = { x, y: (row.top + row.bottom) / 2 };
+  // 折行处一个偏移对应两行。丢失 assoc 会使反向移动多跳一行。
+  return view.posAndSideAtCoords?.(point) ?? { pos: view.posAtCoords(point), assoc: -step };
+}
+
 function moveToBlockLine(view, line, step, goal, entering, item) {
   const prefix = (entering?.prefix ?? quoteMarker).exec(line.text)?.[0].length ?? 0;
   const start = line.from + prefix + (item?.width ?? 0);
   const edge = step > 0 ? start : line.to;
   // 折叠时只有控件的位置。先展开，再按实际像素找首行或末行，不能按字符数猜中文或软折行的列。
   if (entering) selectVertical(view, edge, step, goal);
-  const row = view.coordsAtPos(edge, step);
-  const x = view.contentDOM.getBoundingClientRect().left + goal;
-  const point = row && { x, y: (row.top + row.bottom) / 2 };
-  // 折行处一个偏移对应两行。丢失 assoc 会使反向移动多跳一行。
-  const hit = point && (view.posAndSideAtCoords?.(point) ?? { pos: view.posAtCoords(point), assoc: -step });
+  const hit = hitVisualRow(view, edge, step, goal);
   const valid = hit?.pos != null && hit.pos >= line.from && hit.pos <= line.to;
   const anchor = valid ? Math.max(start, hit.pos) : edge;
   if (!entering || anchor !== edge) selectVertical(view, anchor, valid ? hit.assoc : step, goal);
@@ -304,7 +309,12 @@ function moveAcrossBlock(view, index, down) {
   const adjacent = blockNeighbor(doc, line.number, step, index.spacing);
   if (!adjacent) return false;
   const fence = index.fences.get(adjacent.number);
-  if (!fence && !index.quotedText[adjacent.number - 1] && !index.quotedItems.has(adjacent.number) &&
+  // 段落与列表之间收起了空行。按键命中这段留白时，编辑器可能把列表缩进
+  // 也算进目标列。只在跨这段间距时，用目标文字行的中心重新定位。
+  const listBoundary = adjacent.number !== line.number + step && (
+    (index.body[line.number - 1] && index.textStarts[adjacent.number - 1] && listItem.test(adjacent.text)) ||
+    (index.body[adjacent.number - 1] && index.textStarts[line.number - 1] && listItem.test(line.text)));
+  if (!listBoundary && !fence && !index.quotedText[adjacent.number - 1] && !index.quotedItems.has(adjacent.number) &&
       !nestedTableLinePattern.test(adjacent.text)) return false;
   // 长段落和代码先走完当前行的软折行，才允许进入或离开块。
   const caret = view.coordsAtPos(selection.main.head, selection.main.assoc || step);
@@ -314,6 +324,13 @@ function moveAcrossBlock(view, index, down) {
   const target = fence?.step === -step ? blockNeighbor(doc, adjacent.number, step, index.spacing) : adjacent;
   if (!target) return false;
   const goal = selection.main.goalColumn ?? caret.left - view.contentDOM.getBoundingClientRect().left;
+  if (listBoundary) {
+    const start = index.textStarts[target.number - 1] || target.from;
+    const hit = hitVisualRow(view, down ? start : target.to, step, goal);
+    if (hit?.pos == null || hit.pos < target.from || hit.pos > target.to) return false;
+    selectVertical(view, Math.max(start, hit.pos), hit.pos < start ? 1 : hit.assoc, goal);
+    return true;
+  }
   const entering = index.fences.get(target.number);
   if (entering) return moveToBlockLine(view, doc.line(target.number + step), step, goal, entering);
   if (!nestedTableLinePattern.test(target.text)) {

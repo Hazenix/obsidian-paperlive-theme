@@ -865,6 +865,46 @@ if (localNotes?.length) test("vertical moves keep heading and list prefixes out 
   });
 });
 
+if (localNotes?.length) test("vertical arrows preserve the column between a paragraph and a formatted list", t => {
+  for (const path of localNotes) {
+    const source = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    const pair = /^([^\s>|#-][^\n|]{55,})\n\n[-+*] \*\*\p{L}{4,}\*\*[^\n]*/mu.exec(source);
+    if (!pair || !editor(pair[0]).field(plugin.previewField).index.body[0]) continue;
+    const view = mountEditor(t, pair[0]);
+    const { doc } = view.state;
+    const { index } = view.state.field(plugin.previewField);
+    assert.ok(index.spacing.has(2));
+    const first = doc.line(1), last = doc.line(3);
+    const start = first.to - 5, target = index.textStarts[2] + 4;
+    const key = (key, options) => !view.contentDOM.dispatchEvent(new document.defaultView.KeyboardEvent(
+      "keydown", { key, bubbles: true, cancelable: true, ...options }));
+    // jsdom 没有行框。模拟正文的两行折行和下方的粗体列表，段间留白不能用来命中字符。
+    view.contentDOM.getBoundingClientRect = () => ({ left: 100 });
+    view.coordsAtPos = pos => {
+      const top = pos >= last.from ? 63 : pos < start ? 0 : 25;
+      return { top, bottom: top + 22, left: pos === target ? 178 : 160 };
+    };
+    const hits = [];
+    view.posAndSideAtCoords = point => {
+      hits.push(point);
+      return { pos: point.y > 50 ? target : start, assoc: 1 };
+    };
+    assert.ok(!key("ArrowDown"));
+    view.dispatch({ selection: { anchor: start } });
+    assert.ok(!key("ArrowDown", { shiftKey: true }));
+    assert.ok(!key("ArrowDown", { isComposing: true }));
+    assert.ok(key("ArrowDown"));
+    assert.equal(view.state.selection.main.head, target);
+    assert.equal(view.state.selection.main.goalColumn, 60);
+    assert.ok(key("ArrowUp"));
+    assert.equal(view.state.selection.main.head, start);
+    assert.deepEqual(hits.map(({ x, y }) => [x, y]), [[160, 74], [160, 36]]);
+    assert.ok(view.state.doc.toString() === pair[0]);
+    return;
+  }
+  t.skip("No paragraph before a bold list found");
+});
+
 if (localNotes?.length) test("ArrowUp skips a marker-only row above an existing long URL", t => {
   const { EditorSelection } = require("@codemirror/state");
   for (const path of localNotes) {
