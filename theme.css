@@ -219,7 +219,7 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
   unicode-range: U+2190-2193;
 }
 
-/* 正文字号 16px 时，WebKit 为这些表情符号保留 21px，Chromium 默认只有 20px。
+/* 正文字号 16px 时，WebKit 为这些表情符号保留 21px。Chromium 在 1x 下默认只有 20px。
    只调整本机 Apple Color Emoji，缺少这款字体时继续使用系统回退字体。 */
 @font-face {
   font-family: "Paperlive Emoji";
@@ -231,12 +231,25 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
 /* Chromium 在字体缩放后按屏幕比例取整。16px 正文在 1x 下每字少约 0.006px，
    在 2x 下只少约 0.0012px。沿用 1x 的值会让 800px 满行的第 50 个汉字换行。 */
 @media (resolution: 2dppx) {
-  .mod-macos { --paperlive-body-tracking: 0.0012px; }
+  /* 2x 下 Chromium 的彩色字形跟随字号缩放，16px 正文需要按 21/16 调整。 */
+  @font-face {
+    font-family: "Paperlive Emoji";
+    src: local("Apple Color Emoji");
+    unicode-range: U+1F300-1FAFF;
+    size-adjust: 131.25%;
+  }
+
+  .mod-macos {
+    --paperlive-body-tracking: 0.0012px;
+    /* 中英混排里每个空格补一个布局单位（1/64 物理像素），不改变连续汉字的宽度。 */
+    --paperlive-word-spacing: 0.0078125px;
+  }
 }
 
 .mod-macos .markdown-preview-view.markdown-rendered p,
 .mod-macos .markdown-source-view.mod-cm6.is-live-preview .cm-line:not(.HyperMD-codeblock, .HyperMD-header, .typora-quote-heading, .HyperMD-table-row) {
   letter-spacing: var(--paperlive-body-tracking, 0.006px);
+  word-spacing: var(--paperlive-word-spacing, normal);
 }
 
 .workspace-leaf-content[data-type="markdown"] :is(.markdown-preview-view, .markdown-source-view) {
