@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { runInNewContext } = require("node:vm");
-const { EditorState, RangeSet, StateField } = require("@codemirror/state");
+const { EditorState, RangeSet, StateEffect, StateField } = require("@codemirror/state");
 const { Decoration, EditorView } = require("@codemirror/view");
 const { JSDOM } = require("jsdom");
 const markdown = require("markdown-it")();
@@ -236,6 +236,9 @@ if (localNotes?.length) test("quoted lists follow the nesting parsed from existi
         const classes = new Set();
         decorations.between(line.from, line.to, (from, to, value) => {
           for (const name of value.spec.class?.split(" ") ?? []) classes.add(name);
+          if (value.spec.class === "typora-quote-list-marker") {
+            assert.match(state.sliceDoc(from, to), /^[-+*]$/);
+          }
         });
         const numbered = levels.at(-1) === "ordered_list_open";
         assert.ok(classes.has("paperlive-quote-level-" + Math.min(levels.length, 3)));
@@ -248,6 +251,49 @@ if (localNotes?.length) test("quoted lists follow the nesting parsed from existi
     }
   }
   t.diagnostic(items + " quoted items, " + ordered + " ordered, " + children + " nested");
+});
+
+if (localNotes?.length) test("split quote prefixes and inline generic types keep the rest of an existing quote readable", t => {
+  for (const path of localNotes) {
+    const lines = readFileSync(path, "utf8").split(/\r?\n/);
+    const first = lines.findIndex(line => /^> {3,}[-+*] +<u>.*`[^`]*<\w+>[^`]*`.*<\/u>/i.test(line));
+    if (first < 2 || !/^> {3,}[-+*] /.test(lines[first - 1])) continue;
+    let end = first;
+    while (/^>/.test(lines[end] ?? "")) end++;
+    const doc = lines.slice(first - 2, end + 1).join("\n");
+    const view = mountEditor(t, doc);
+    const line = view.state.doc.line(2);
+    const split = line.from + line.text.search(/[-+*]/);
+    const generic = view.state.doc.line(3);
+    const snippet = generic.text.match(/`([^`]*(<\w+>)[^`]*)`/);
+    const open = generic.from + generic.text.indexOf(snippet[2], snippet.index);
+    const close = open + snippet[2].length - 1;
+    // 复现宿主拆分引用缩进、短横线和泛型尖括号的情况。
+    const native = Decoration.set([
+      Decoration.mark({ class: "cm-formatting-quote" }).range(line.from, split),
+      Decoration.mark({ class: "cm-quote" }).range(split, line.to),
+      Decoration.mark({ class: "cm-bracket" }).range(open, open + 1),
+      Decoration.mark({ class: "cm-tag" }).range(open + 1, close),
+      Decoration.mark({ class: "cm-bracket" }).range(close, close + 1),
+    ]);
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorView.decorations.of(native)) });
+    const quoted = view.contentDOM.querySelector(".paperlive-quote-item:has(.cm-formatting-quote)");
+    assert.equal(quoted.querySelectorAll(".typora-quote-list-marker").length, 1);
+    const code = view.contentDOM.querySelector(".paperlive-recovered-quote .paperlive-underline .cm-inline-code");
+    assert.equal(code?.querySelectorAll(".cm-bracket").length, 2);
+    assert.ok(code?.textContent === snippet[1]);
+    if (lines.slice(first, end).some(text => /\*\*.+?\*\*/.test(text))) {
+      assert.ok(view.contentDOM.querySelector(".paperlive-recovered-quote .cm-strong"));
+    }
+    const [decorations] = view.state.facet(EditorView.decorations);
+    const last = view.state.doc.line(view.state.doc.lines);
+    decorations.between(last.from, last.to, (from, to, value) => {
+      assert.ok(!value.spec.class?.includes("paperlive-recovered-quote"));
+    });
+    assert.ok(view.state.doc.toString() === doc);
+    return;
+  }
+  t.skip("No quoted list with an underlined generic type found");
 });
 
 if (localNotes?.length) test("Enter keeps the original quote depth and never joins different levels", t => {

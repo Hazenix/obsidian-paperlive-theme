@@ -4,7 +4,7 @@ const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/
 
 const quotedListMarker = Decoration.mark({ class: "typora-quote-list-marker" });
 const quotedNumber = Decoration.mark({ class: "paperlive-quote-number" });
-const quotedListIndent = Decoration.mark({ class: "paperlive-quote-indent" });
+const listPadding = Decoration.mark({ class: "paperlive-list-padding" });
 const quotedListPattern = /^( *)([-+*]|\d{1,9}[.)])( +|$)/;
 const nestedQuotePrefix = Decoration.mark({ class: "paperlive-quote-prefix" });
 const quotedHeadingPattern = /^(?:[ \t]{0,3}>[ \t]*)+([#]{1,6})(?=[ \t])/;
@@ -921,35 +921,89 @@ function quotedItem(content, columns) {
   if (match) {
     const width = match[0].length;
     columns.push(width + (match[3] ? 0 : 1));
-    return { level: columns.length, width, marker: match[2].length > 1 ? quotedNumber : quotedListMarker };
+    return {
+      level: columns.length, width, indent, size: match[2].length,
+      marker: match[2].length > 1 ? quotedNumber : quotedListMarker,
+    };
   }
-  return parent ? { level: columns.length, width: parent, marker: quotedListIndent } : null;
+  return parent ? { level: columns.length, width: parent, marker: null } : null;
 }
 
-function decorateQuote(decorations, from, prefix, depth, item) {
-  if (!item && depth === 1) return;
-  const classes = [];
-  const styles = [];
+function decorateQuote(decorations, from, prefix, depth, item, repair = false) {
+  if (!item && depth === 1 && !repair) return;
+  const classes = ["paperlive-nested-quote"];
+  const styles = ["--paperlive-quote-depth:" + depth];
   const start = from + prefix.length;
-  if (depth > 1) {
-    classes.push("paperlive-nested-quote");
-    styles.push("--paperlive-quote-depth:" + depth);
-    decorations.push(nestedQuotePrefix.range(from, start));
-  }
+  if (repair) classes.push("HyperMD-quote", "paperlive-recovered-quote");
+  decorations.push(nestedQuotePrefix.range(from, start));
   if (item) {
     classes.push("paperlive-quote-item", "paperlive-quote-level-" + Math.min(item.level, 3));
-    if (item.marker === quotedListIndent) classes.push("paperlive-quote-continuation");
     styles.push("--paperlive-list-depth:" + item.level);
-    decorations.push(item.marker.range(start, start + item.width));
+    if (item.marker) {
+      // HyperMD 会把引用缩进和列表标记切成多个 span。只有标记本身参与绘制，否则会出现两个圆点。
+      const markerStart = start + item.indent;
+      const markerEnd = markerStart + item.size;
+      if (item.indent) decorations.push(listPadding.range(start, markerStart));
+      decorations.push(item.marker.range(markerStart, markerEnd));
+      if (markerEnd < start + item.width) decorations.push(listPadding.range(markerEnd, start + item.width));
+    } else {
+      // 续行完全依靠行内边距缩进，避免把空格计入引用标记的宽度。
+      classes.push("paperlive-quote-continuation");
+      decorations.push(listPadding.range(start, start + item.width));
+    }
   }
   decorations.push(Decoration.line({
     class: classes.join(" "), attributes: { style: styles.join(";") },
   }).range(from));
 }
 
+// 部分版本的 HyperMD 把下划线内代码的泛型参数当成未闭合的 HTML 标签，
+// 此后的引用行都会丢失 Markdown 样式。只补齐到该引用末尾，代码和标签都不作为 HTML 执行。
+const inlineCode = /(?<![\\`])`([^`]+)`(?!`)/g;
+const inlineFormats = [
+  [/<u>(.+?)<\/u>/gi, 3, 4, "paperlive-underline"],
+  [/(?<![\\*])\*\*(\S(?:.*?\S)?)\*\*(?!\*)/g, 2, 2, "cm-strong"],
+  [/(?<![\\=])==(\S(?:.*?\S)?)==(?![=])/g, 2, 2, "cm-highlight"],
+];
+
+function hasUnderlinedGeneric(content) {
+  if (!content.includes("`") || !/<u>/i.test(content)) return false;
+  for (const underline of content.matchAll(/<u>(.+?)<\/u>/gi)) {
+    for (const code of underline[1].matchAll(inlineCode)) {
+      if (/<[A-Za-z][^<>]*>/.test(code[1])) return true;
+    }
+  }
+  return false;
+}
+
+function restoreQuoteFormatting(decorations, outer, from, content) {
+  const spans = [];
+  function mark(match, left, right, className) {
+    const start = from + match.index;
+    const end = start + match[0].length;
+    decorations.push(headingMarker.range(start, start + left));
+    // 把整段代码包在宿主拆分的尖括号和标签之外，避免每个词各有一圈边框。
+    outer.push(Decoration.mark({ class: className }).range(start + left, end - right));
+    decorations.push(headingMarker.range(end - right, end));
+  }
+  for (const code of content.matchAll(inlineCode)) {
+    mark(code, 1, 1, "cm-inline-code");
+    spans.push([code.index, code.index + code[0].length]);
+  }
+  for (const [pattern, left, right, className] of inlineFormats) {
+    for (const match of content.matchAll(pattern)) {
+      const end = match.index + match[0].length;
+      if (spans.some(([codeStart, codeEnd]) =>
+        (match.index >= codeStart && match.index < codeEnd) || (end > codeStart && end <= codeEnd))) continue;
+      mark(match, left, right, className);
+    }
+  }
+}
+
 // 在文档变化时建立一次索引。光标移动只需恢复选区内的源码，不重新扫描长笔记。
 function indexDocument(doc, plugin, notePath, softReturns) {
   const decorations = [];
+  const outer = [];
   const boundaries = [];
   const text = doc.toString();
   const lines = text.split("\n");
@@ -961,6 +1015,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   const formulas = findMath(text, sections);
   let formulaIndex = 0;
   let calloutDepth = 0;
+  let repairQuote = false;
   const listColumns = [];
   let previousDepth = 0;
   let lastSeparator = -2;
@@ -975,6 +1030,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
     if (depth < calloutDepth) calloutDepth = 0;
     if (depth && !calloutDepth && /^\s*\[![^\]]+\]/.test(line.slice(quote[0].length))) calloutDepth = depth;
     const inCallout = calloutDepth !== 0;
+    if (!depth || inCallout) repairQuote = false;
     const content = quote && !inCallout ? line.slice(quote[0].length) : "";
     if (depth !== previousDepth || inCallout) listColumns.length = 0;
     previousDepth = depth;
@@ -1044,7 +1100,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         boundaries.push(textBoundary(lines[previous].slice(quotedText[previous]), content, end, from + quotedText[index]));
       }
       if (!content.trim()) {
-        decorateQuote(decorations, from, quote[0], depth, null);
+        decorateQuote(decorations, from, quote[0], depth, null, repairQuote);
         continue;
       }
     } else if (body[index - 1] && line.startsWith("<u>") && lines[index - 1].endsWith("</u>")) {
@@ -1096,7 +1152,11 @@ function indexDocument(doc, plugin, notePath, softReturns) {
       }
     }
 
-    if (quote && !inCallout) decorateQuote(decorations, from, quote[0], depth, item);
+    if (quote && !inCallout) {
+      if (!repairQuote && hasUnderlinedGeneric(content)) repairQuote = true;
+      decorateQuote(decorations, from, quote[0], depth, item, repairQuote);
+      if (repairQuote) restoreQuoteFormatting(decorations, outer, from + quote[0].length, content);
+    }
     while (formulaIndex < formulas.length && formulas[formulaIndex].from < start) {
       const formula = formulas[formulaIndex++];
       if (formula.from < from) continue;
@@ -1111,7 +1171,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   }
   return {
     decorations: Decoration.set(decorations, true), boundaries: Decoration.set(boundaries),
-    body, quotedText, linkLines, softReturns,
+    outer: Decoration.set(outer, true), body, quotedText, linkLines, softReturns,
   };
 }
 
@@ -1197,7 +1257,11 @@ module.exports = class QuoteListLivePreview extends Plugin {
         const moving = transaction.selection && verticalMoves.has(transaction.startState);
         return previewState(value.index, state.selection, focused, moving ? linkAtCaret(state, value.index) : []);
       },
-      provide: field => Prec.highest(EditorView.decorations.from(field, value => value?.visible ?? Decoration.none)),
+      provide: field => [
+        Prec.highest(EditorView.decorations.from(field, value => value?.visible ?? Decoration.none)),
+        Prec.lowest((EditorView.outerDecorations ?? EditorView.decorations).from(field,
+          value => value?.index.outer ?? Decoration.none)),
+      ],
     });
     this.registerEditorExtension([
       ViewPlugin.define(view => new WidgetPreview(view, this)),

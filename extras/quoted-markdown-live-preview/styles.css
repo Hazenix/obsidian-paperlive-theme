@@ -20,19 +20,22 @@
 }
 
 /* 引用竖线和左内边距占 19px，每层列表再缩进 30px。让折行与正文首字对齐。 */
-.markdown-source-view.mod-cm6.is-live-preview :is(.paperlive-nested-quote, .paperlive-quote-item) {
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-nested-quote {
   --paperlive-quote-unit: calc(var(--blockquote-border-thickness, 4px) + 15px);
   --paperlive-bars: calc(var(--paperlive-quote-depth, 1) * var(--paperlive-quote-unit));
   --paperlive-marker-width: calc(var(--paperlive-list-depth, 0) * 30px);
 }
 
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote:is(.paperlive-quote-item, .paperlive-nested-quote):not(.HyperMD-list-line) {
-  --paperlive-quote-indent: calc(var(--paperlive-bars) + var(--paperlive-marker-width));
-  padding-inline-start: var(--paperlive-quote-indent) !important;
-  text-indent: calc(-1 * var(--paperlive-quote-indent)) !important;
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-nested-quote:not(.HyperMD-list-line) {
+  padding-inline-start: calc(var(--paperlive-bars) + var(--paperlive-marker-width)) !important;
+  text-indent: calc(-1 * var(--paperlive-marker-width)) !important;
 }
 
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-quote-item :is(.typora-quote-list-marker, .paperlive-quote-indent, .paperlive-quote-number) {
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-quote-continuation:not(.HyperMD-list-line) {
+  text-indent: 0 !important;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-quote-item :is(.typora-quote-list-marker, .paperlive-quote-number) {
   display: inline-block;
   box-sizing: border-box;
   width: var(--paperlive-marker-width);
@@ -43,6 +46,32 @@
 
 .markdown-source-view.mod-cm6.is-live-preview .paperlive-quote-number {
   padding-inline-end: 0.25em;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote .paperlive-list-padding {
+  display: inline-block;
+  white-space: nowrap;
+  text-indent: 0;
+  width: 0;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-recovered-quote,
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-recovered-quote :is(.cm-tag, .cm-bracket, .cm-attribute) {
+  color: var(--blockquote-color);
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-recovered-quote .cm-inline-code :is(.cm-tag, .cm-bracket, .cm-attribute) {
+  color: inherit;
+  font: inherit;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-recovered-quote .paperlive-underline {
+  text-decoration: underline;
+}
+
+/* 宿主重新识别行内代码后，内外两层只能有一层绘制边框和计算字号。 */
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-recovered-quote .cm-inline-code .cm-inline-code:not(.cm-formatting) {
+  all: unset;
 }
 
 .markdown-source-view.mod-cm6.is-live-preview .paperlive-quote-item + .paperlive-quote-item:not(.paperlive-quote-continuation) {
@@ -60,10 +89,6 @@
 }
 
 /* 多个 > 可能被编辑器拆成不同数量的 span。只在行上计算一次宽度，保留整行的光标高度。 */
-.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-nested-quote:not(.HyperMD-list-line) {
-  text-indent: calc(-1 * var(--paperlive-marker-width)) !important;
-}
-
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-nested-quote :is(.cm-formatting-quote, .paperlive-quote-prefix, .cm-blockquote-border) {
   display: inline-block;
   min-width: 0;
