@@ -13,7 +13,7 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 引用的正文中按 Enter | 在同层引用内另起一段，分隔行保留对应数量的 `>` |
 | 引用的正文中按 Shift+Enter | 直接续写下一行，自动保留原有引用前缀 |
 | 普通引用的下一行开头按退格 | 合并两行，同时移除多余的引用标记 |
-| 按上下键经过 Markdown 链接 | 保持网址和文件路径收起，避免临时折行。点击链接文字或用左右键进入编辑 |
+| 按上下键经过 Markdown 链接 | 保持网址和文件路径收起，避免临时折行。标题、引用和含行内代码的段落也适用。点击链接文字或用左右键进入编辑 |
 | 点击 `\(…\)` 或 `\[…\]` 公式 | 编辑该处 TeX，移开光标后恢复排版 |
 | 编辑独占多行的 `\[…\]` 公式或引用内的 `$$` 公式 | 在源码下同步显示排版和编号。引用标记不参与公式计算，公式中的大于号照常显示 |
 | 按上下键进出独立公式或引用代码块 | 进入首行或末行源码，跳过围栏。长行先走完折行，离开后恢复预览 |
@@ -37,7 +37,7 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 
 In Live Preview, Enter starts a paragraph and Shift+Enter adds a single line break. Both keys preserve the current quote depth. Backspace joins consecutive lines at the same depth in one step. On an empty quoted line, Enter uses Obsidian's built-in behavior.
 
-Moving up or down across a Markdown link keeps its destination folded. Click the label or move horizontally to edit the link.
+Moving up or down across a Markdown link keeps its destination folded, including in headings, quotes and paragraphs with inline code. Click the label or move horizontally to edit the link. Link examples inside code stay visible.
 
 Use ↑ or ↓ to enter a standalone equation or quoted code block. The caret skips the opening and closing markers and follows wrapped lines. Click a character in quoted code to edit at that position.
 

@@ -2067,8 +2067,9 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         }
       }
     }
-    if (!inCallout && line.includes("](") && !line.includes("`") &&
-        (body[index] || quotedText[index] || listItem.test(content || line))) {
+    if (!inCallout && withinList && line.includes("](") &&
+        (body[index] || quotedText[index] || listItem.test(content || line) ||
+          headingStart.test(content || line) || (outerLists.length && isBodyLine(line.trimStart())))) {
       linkLines.add(index + 1);
     }
     // 列表标记之后也可以是标题。保留列表的圆点和缩进，只收起标题标记。
@@ -2116,14 +2117,22 @@ function indexDocument(doc, plugin, notePath, softReturns) {
 // 上下键路过链接时，展开的长网址会产生临时折行，离开时下一行又回到同一高度。
 // 只折叠当前链接的语法，不截获方向键。点击、横移或开始编辑后由原生编辑器显示源码。
 const linkSyntax = Decoration.replace({});
-// 只处理普通 Markdown 链接和一层配对括号，不隐藏图片、转义标记或双链。
-const inlineLink = /(?<![!\\\[])\[([^\[\]]+)\]\((?:\\.|[^\s()\\]|\((?:\\.|[^()\\])*\))+\)/g;
+// 只在光标经过时检查这一行。用等长占位符跳过代码、公式和双链，保持 CodeMirror 的 UTF-16
+// 偏移不变。链接文字里的代码仍属于文字，代码示例里的链接则不能隐藏。
+const linkLiterals = /\\[\\\x60]|(?<!\x60)(\x60+)(?!\x60).*?(?<!\x60)\1(?!\x60)|\[\[.*?\]\]|\\\(.+?\\\)|\\\[.+?\\\]|\$\$[^$]+\$\$|\$[^$\s][^$]*\$/g;
+// 支持尖括号包裹的路径、网址中的一层配对括号及可选的链接标题。
+const linkLabel = /(?<![!\\\[])\[((?:\\.|[^\\\[\]])+)\]\([ \t]*/;
+const linkTarget = /(?:<(?:\\.|[^<>\\])+>|(?:\\.|[^\s()\\<>]|\((?:\\.|[^()\\])*\))+)/;
+const linkTitle = /(?:[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\([^()]*\)))?[ \t]*\)/;
+const inlineLink = new RegExp(linkLabel.source + linkTarget.source + linkTitle.source, "g");
+
 function linkAtCaret(state, index) {
   const { main, ranges } = state.selection;
   if (!main.empty || ranges.length !== 1) return [];
   const line = state.doc.lineAt(main.head);
   if (!index.linkLines.has(line.number)) return [];
-  for (const match of line.text.matchAll(inlineLink)) {
+  const searchable = line.text.replace(linkLiterals, literal => "x".repeat(literal.length));
+  for (const match of searchable.matchAll(inlineLink)) {
     const from = line.from + match.index;
     const endLabel = from + match[1].length + 1;
     const to = from + match[0].length;

@@ -890,6 +890,84 @@ if (localNotes?.length) test("vertical navigation keeps existing link targets co
   });
 });
 
+if (localNotes?.length) test("arrow keys fold the right destination on lines with code, headings and several links", async t => {
+  const samples = new Map();
+  for (const path of localNotes) {
+    const lines = readFileSync(path, "utf8").split(/\r?\n/);
+    for (const line of lines) {
+      if (!line.includes("](") || line.includes("|") || line.includes("![")) continue;
+      const tokens = markdown.parseInline(line, {})[0].children;
+      const count = tokens.filter(token => token.type === "link_open").length;
+      const links = [...line.matchAll(/\[([^\[\]]+)\]\((<[^<>]+>|[^\s()]+(?:\([^\s()]*\)[^\s()]*)?)\)/g)];
+      if (!count || count !== links.length) continue;
+      const prefix = /^(?:> *)?/.exec(line)[0];
+      if (/^\s/.test(line.slice(prefix.length)) && !/^\s+[-+*] /.test(line)) continue;
+      const code = tokens.some(token => token.type === "code_inline");
+      const remember = name => {
+        if (!samples.has(name)) samples.set(name, { line, links });
+      };
+      if (code && links.some(link => link[1].includes("\x60"))) remember("code inside label");
+      if (code && links.every(link => !link[1].includes("\x60"))) remember("code beside label");
+      if (code && count > 1 && prefix) remember("quoted links");
+      if (/^#{1,6} /.test(line)) remember("heading");
+      if (links.some(link => link[2].startsWith("<"))) remember("path with spaces");
+      if (links.some(link => link[2].includes("("))) remember("parentheses in URL");
+      if (samples.size === 6) break;
+    }
+    if (samples.size === 6) break;
+  }
+  if (!samples.size) return t.skip("No matching inline links in the selected notes");
+  for (const [kind, { line, links }] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, line);
+    for (const link of links) {
+      const anchor = link.index + 1;
+      const end = link.index + link[0].length;
+      const hidden = () => {
+        const ranges = [];
+        view.state.facet(EditorView.decorations)[0].between(link.index, end, (from, to, value) => {
+          if (from >= link.index && to <= end && !value.spec.widget && from < to) ranges.push([from, to]);
+        });
+        return ranges;
+      };
+      for (const key of ["ArrowDown", "ArrowUp"]) {
+        view.contentDOM.dispatchEvent(new document.defaultView.KeyboardEvent("keydown", { key, bubbles: true }));
+        view.dispatch({ selection: { anchor }, userEvent: "select.keyboard" });
+        assert.deepEqual(hidden(), [[link.index, anchor], [anchor + link[1].length, end]]);
+        view.dispatch({ selection: { anchor: anchor + 1 }, userEvent: "select.pointer" });
+        assert.deepEqual(hidden(), []);
+      }
+      assert.ok(view.state.doc.toString() === line);
+    }
+  });
+});
+
+if (localNotes?.length) test("vertical navigation leaves images and literal brackets inside code alone", async t => {
+  const samples = new Map();
+  for (const path of localNotes) {
+    for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+      if (!line.includes("](")) continue;
+      const tokens = markdown.parseInline(line, {})[0].children;
+      if (tokens.some(token => token.type === "link_open")) continue;
+      if (tokens.some(token => token.type === "image")) samples.set("image", line);
+      if (tokens.some(token => token.type === "code_inline" && token.content.includes("]("))) {
+        samples.set("code", line);
+      }
+      if (samples.size === 2) break;
+    }
+    if (samples.size === 2) break;
+  }
+  if (!samples.size) return t.skip("No images or literal brackets in the selected notes");
+  for (const [kind, line] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, line);
+    const visible = view.contentDOM.textContent;
+    const anchor = line.indexOf("](");
+    view.contentDOM.dispatchEvent(new document.defaultView.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    view.dispatch({ selection: { anchor }, userEvent: "select.keyboard" });
+    assert.ok(view.contentDOM.textContent === visible);
+    assert.ok(view.state.doc.toString() === line);
+  });
+});
+
 if (localNotes?.length) test("Enter inside an existing underline preserves the formatting on both sides", async t => {
   const { deleteCharBackward } = require("@codemirror/commands");
   const samples = new Map();
