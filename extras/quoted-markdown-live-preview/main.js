@@ -8,15 +8,15 @@ const listPadding = Decoration.mark({ class: "paperlive-list-padding" });
 const quotedListPattern = /^( *)([-+*]|\d{1,9}[.)])( +|$)/;
 const nestedQuotePrefix = Decoration.mark({ class: "paperlive-quote-prefix" });
 const quotedHeadingPattern = /^ {0,3}(#{1,6})[ \t]+/;
-const quotedTableLinePattern = /^([ \t]*(?:>[ \t]*)+)(\|.*\|)[ \t]*$/;
+const nestedTableLinePattern = /^([ \t]*(?:>[ \t]*)+|[ \t]+)(\|.*\|)[ \t]*$/;
 const tableSeparatorPattern = /^\|(?:[ \t]*:?-{3,}:?[ \t]*\|)+$/;
 
-// 引用表格没有原生单元格编辑器。只替换实际编辑的单元格，保留分隔线、空格和引用层级。
+// 嵌套表格没有原生单元格编辑器。只替换实际编辑的单元格，保留分隔线、空格和引用层级。
 function cellRange(doc, start, row, column) {
   const number = doc.lineAt(start).number + row + (row > 0 ? 1 : 0);
   if (number > doc.lines) return null;
   const line = doc.line(number);
-  const match = quotedTableLinePattern.exec(line.text);
+  const match = nestedTableLinePattern.exec(line.text);
   if (!match) return null;
   const pipes = [];
   for (let index = match[1].length; index < line.length; index++) {
@@ -180,7 +180,7 @@ function moveAcrossBlock(view, index, down) {
   const adjacent = blockNeighbor(doc, line.number, step, index.spacing);
   if (!adjacent) return false;
   const fence = index.fences.get(adjacent.number);
-  if (!fence && !quotedTableLinePattern.test(adjacent.text)) return false;
+  if (!fence && !nestedTableLinePattern.test(adjacent.text)) return false;
   // 长段落和代码先走完当前行的软折行，才允许进入或离开块。
   const caret = view.coordsAtPos(selection.main.head, selection.main.assoc || step);
   const edge = view.coordsAtPos(down ? line.to : line.from, -step);
@@ -191,7 +191,7 @@ function moveAcrossBlock(view, index, down) {
   const goal = selection.main.goalColumn ?? caret.left - view.contentDOM.getBoundingClientRect().left;
   const entering = index.fences.get(target.number);
   if (entering) return moveToBlockLine(view, doc.line(target.number + step), step, goal, entering);
-  if (!quotedTableLinePattern.test(target.text)) return moveToBlockLine(view, target, step, goal);
+  if (!nestedTableLinePattern.test(target.text)) return moveToBlockLine(view, target, step, goal);
   for (const container of view.contentDOM.querySelectorAll(".typora-quote-table")) {
     const table = tableNavigation.get(container);
     if (!table || (down ? table.first : table.last) !== target.number) continue;
@@ -239,10 +239,16 @@ function enableTableEditing(view, container, start, field) {
     input.setAttribute("aria-label", "表格第 " + (row + 1) + " 行第 " + (column + 1) + " 列");
     input.value = draft.text;
     const original = [...cell.childNodes];
-    // textarea 自带固有宽度，不能让它在点进单元格时把整表重新分栏。
-    const cellWidth = cell.getBoundingClientRect().width;
-    const previousWidth = cell.style.width;
-    if (cellWidth) cell.style.width = cellWidth + "px";
+    // 换成 textarea 后，短列的最小内容宽度会消失。按实际分栏比例固定表头，离开时恢复。
+    const headers = [...table.rows[0].cells];
+    const widths = headers.map(header => header.getBoundingClientRect().width);
+    const total = widths.reduce((sum, width) => sum + width, 0);
+    const previous = headers.map(header => header.style.width);
+    const layout = table.style.tableLayout;
+    if (total) {
+      table.style.tableLayout = "fixed";
+      headers.forEach((header, i) => { header.style.width = 100 * widths[i] / total + "%"; });
+    }
     cell.replaceChildren(input);
     const autosize = !container.ownerDocument.defaultView.CSS?.supports?.("field-sizing", "content");
     function resize() {
@@ -260,7 +266,8 @@ function enableTableEditing(view, container, start, field) {
       // 点击、取消和外部同步都不能触发对旧偏移的写入。
       const value = draft.markdown(input.value);
       cell.replaceChildren(...original);
-      cell.style.width = previousWidth;
+      table.style.tableLayout = layout;
+      headers.forEach((header, i) => { header.style.width = previous[i]; });
       if (!view.state.doc.eq(doc) || !view.dom.contains(container)) return;
       if (save && (insertRow || value !== range.value) && !view.state.readOnly && view.state.facet(EditorView.editable)) {
         const changes = [];
@@ -268,13 +275,19 @@ function enableTableEditing(view, container, start, field) {
         if (insertRow) {
           // 表头的下一行是对齐标记。保留这行，单元格修改和插行共用一次撤销。
           const after = doc.line(first + row + 1);
-          const prefix = quotedTableLinePattern.exec(after.text)[1];
+          const prefix = nestedTableLinePattern.exec(after.text)[1];
           changes.push({ from: after.to, insert: "\n" + prefix + "|" + "   |".repeat(table.rows[0].cells.length) });
         }
         const pending = { start, index: next, pointer: nextPointer };
-        if (insertRow || cells[next]) nextCell.set(view, pending);
-        view.dispatch({ changes, userEvent: insertRow ? "input.insert" : "input.type" });
-        if (insertRow || cells[next]) {
+        const follow = insertRow || Boolean(cells[next]);
+        if (follow) nextCell.set(view, pending);
+        // 重绘长表时，CodeMirror 可能先按一行高度估算它，导致整张表被回收。
+        // 把目标块留在渲染范围，再由新单元格将光标滚到可见位置。
+        view.dispatch({
+          changes, userEvent: insertRow ? "input.insert" : "input.type",
+          effects: follow ? EditorView.scrollIntoView(start) : [],
+        });
+        if (follow) {
           pending.doc = view.state.doc;
           return;
         }
@@ -366,7 +379,14 @@ function enableTableEditing(view, container, start, field) {
       input.setSelectionRange(caret, caret);
     }
     if (pointer === undefined || pointer?.last !== undefined) {
-      input.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      // 编辑器先滚动到重新挂载的表格，再定位实际单元格。切换焦点后不再抢回滚动位置。
+      const reveal = () => {
+        if (input.ownerDocument.activeElement === input) {
+          input.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        }
+      };
+      reveal();
+      view.requestMeasure?.({ read: () => null, write: () => Promise.resolve().then(reveal) });
     }
   }
 
@@ -394,6 +414,7 @@ function enableTableEditing(view, container, start, field) {
 // 外层列表带着整条引用竖线移动，引用内的列表只需要缩进内容。
 function quoteIndent(line, lists) {
   const levels = /^[ \t>]*/.exec(line)[0].split(">");
+  if (levels.length === 1) return { lists, inner: 0, depth: 0 };
   return { lists, inner: Math.floor(indentColumns(levels.at(-1)) / 4), depth: levels.length - 1 };
 }
 
@@ -408,7 +429,7 @@ function applyQuoteIndent(element, indent) {
   element.style.setProperty("--paperlive-quote-depth", indent.depth);
 }
 
-class QuotedTableWidget extends WidgetType {
+class NestedTableWidget extends WidgetType {
   constructor(plugin, markdown, start, indent) {
     super();
     this.plugin = plugin;
@@ -425,22 +446,23 @@ class QuotedTableWidget extends WidgetType {
   toDOM(view) {
     const container = view.dom.ownerDocument.createElement("div");
     container.className = "typora-quote-table markdown-rendered";
+    if (!this.indent.depth) container.classList.add("paperlive-list-table");
     applyQuoteIndent(container, this.indent);
     void MarkdownRenderer.renderMarkdown(this.markdown, container, "", this.plugin)
       .then(() => renderFormulas(container, this.markdown))
       .then(() => enableTableEditing(view, container, this.start, this.plugin.previewField))
-      .catch(error => console.warn("Paperlive: quoted table rendering failed", error));
+      .catch(error => console.warn("Paperlive: nested table rendering failed", error));
     return container;
   }
 }
 
-function getQuotedTable(doc, firstLineNumber, lists) {
+function getNestedTable(doc, firstLineNumber, lists) {
   if (firstLineNumber >= doc.lines) return null;
   const header = doc.line(firstLineNumber);
-  const headerMatch = quotedTableLinePattern.exec(header.text);
+  const headerMatch = nestedTableLinePattern.exec(header.text);
   if (!headerMatch) return null;
   const separator = doc.line(firstLineNumber + 1);
-  const separatorMatch = quotedTableLinePattern.exec(separator.text);
+  const separatorMatch = nestedTableLinePattern.exec(separator.text);
   if (!separatorMatch || separatorMatch[1] !== headerMatch[1] ||
       !tableSeparatorPattern.test(separatorMatch[2])) return null;
 
@@ -448,7 +470,7 @@ function getQuotedTable(doc, firstLineNumber, lists) {
   let lastLine = separator;
   for (let number = firstLineNumber + 2; number <= doc.lines; number++) {
     const line = doc.line(number);
-    const match = quotedTableLinePattern.exec(line.text);
+    const match = nestedTableLinePattern.exec(line.text);
     if (!match || match[1] !== headerMatch[1]) break;
     rows.push(match[2]);
     lastLine = line;
@@ -894,7 +916,8 @@ class WidgetPreview {
   }
 
   update(update) {
-    if (update.docChanged || update.viewportChanged || update.startState.field(editorLivePreviewField, false) !==
+    if (update.docChanged || update.viewportChanged || update.geometryChanged || update.focusChanged ||
+        update.startState.field(editorLivePreviewField, false) !==
         update.state.field(editorLivePreviewField, false)) this.schedule();
   }
 
@@ -927,6 +950,8 @@ class WidgetPreview {
         void renderFormulas(callout, content.join("\n"))
           .catch(error => console.warn("Paperlive: callout math failed", error));
       }
+      // 后台标签中首次渲染的表格宽度为零。切回来后补测一次，已有列宽和编辑中的表格保持原样。
+      for (const table of view.contentDOM.querySelectorAll(".typora-quote-table table")) sizeTableColumns(table);
       for (const widget of view.contentDOM.querySelectorAll(".cm-table-widget")) {
         const table = widget.querySelector("table.table-editor");
         if (table) sizeTableColumns(table);
@@ -1005,7 +1030,7 @@ function quoteDepth(line) {
   return marker ? marker[0].split(">").length - 1 : 0;
 }
 const blockSpaces = new Map();
-function blockSpace(lines, index, inCallout, lists) {
+function blockSpace(lines, index, inCallout, lists, besideListTable) {
   let before = lines[index - 1];
   let after = lines[index + 1];
   if (before == null || after == null) return null;
@@ -1018,11 +1043,12 @@ function blockSpace(lines, index, inCallout, lists) {
     after = after.replace(quoteMarker, "");
     // 在段首回车时，先遇到空的可编辑段「> 」，再遇到分隔行「>」。
     if (line.endsWith(" ") && !after && lines[index + 1].endsWith(">")) return null;
-  } else if (line || (!before.trim() && !after.trim())) {
+  } else if ((line && !besideListTable) || (!before.trim() && !after.trim())) {
     return null;
   }
   let kind = "paragraph";
-  if (tableRow.test(before) || tableRow.test(after)) kind = "table";
+  if (besideListTable) kind = "list-table";
+  else if (tableRow.test(before) || tableRow.test(after)) kind = "table";
   else if (headingStart.test(before) || headingStart.test(after)) kind = "heading";
   else if (listItem.test(before) && listItem.test(after)) kind = "list";
   else if (!depth && ![before, after].some(text =>
@@ -1287,6 +1313,19 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   let repairQuote = false;
   const listColumns = [];
   const outerLists = [];
+  // Obsidian 会把缩进四列以上的列表表格显示为源码。仅接管属于列表正文的表格，
+  // 不接管顶层表格、独立缩进代码或列表正文中再多缩进四列的代码示例。
+  function listTableAt(index) {
+    if (!outerLists.length || !tableRow.test(lines[index])) return null;
+    const indent = indentColumns(lines[index]);
+    if (indent < 4) return null;
+    let levels = outerLists.length;
+    while (levels && indent < outerLists[levels - 1]) levels--;
+    if (!levels || indent - outerLists[levels - 1] > 3) return null;
+    return getNestedTable(doc, index + 1, levels);
+  }
+  let nextListTable = null;
+  let afterListTable = -1;
   let previousDepth = 0;
   let lastSeparator = -2;
   let start = 0;
@@ -1362,7 +1401,11 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         lastSeparator = index;
       } else {
         decorations.push(blankLine.range(from));
-        const space = canSpace && (!line || quote) && blockSpace(lines, index, inCallout, lists);
+        // 列表的空行可能只含制表符。仅在相邻行属于表格时把它当成间距。
+        nextListTable = canSpace && !line.trim() ? listTableAt(index + 1) : null;
+        const besideListTable = !line.trim() && (nextListTable !== null || afterListTable === index);
+        const space = canSpace && (!line || quote || besideListTable) &&
+          blockSpace(lines, index, inCallout, lists, besideListTable);
         if (space) {
           decorations.push(space.range(from, from + line.length));
           spacing.add(index + 1);
@@ -1390,10 +1433,15 @@ function indexDocument(doc, plugin, notePath, softReturns) {
       boundaries.push(textBoundary(lines[index - 1], line, from - 1, from));
     }
 
-    const table = quote && !inCallout && line.includes("|") && getQuotedTable(doc, index + 1, lists);
+    let table;
+    if (!inCallout && line.includes("|")) {
+      if (quote) table = getNestedTable(doc, index + 1, lists);
+      else table = nextListTable?.from === from ? nextListTable : listTableAt(index);
+    }
     if (table) {
+      if (!table.indent.depth) afterListTable = table.lastLineNumber;
       decorations.push(Decoration.replace({
-        widget: new QuotedTableWidget(plugin, table.markdown, table.from, table.indent),
+        widget: new NestedTableWidget(plugin, table.markdown, table.from, table.indent),
         block: true,
         reveal: "table",
       }).range(table.from, table.to));

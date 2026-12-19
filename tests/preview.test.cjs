@@ -405,7 +405,7 @@ if (localNotes?.length) test("vertical arrows enter visible equations and quoted
   });
 });
 
-if (localNotes?.length) test("quoted tables in existing notes keep keyboard navigation and row edits local", async t => {
+if (localNotes?.length) test("nested tables in existing notes keep keyboard navigation and row edits local", async t => {
   const { undo } = require("@codemirror/commands");
   const win = document.defaultView;
   const painted = () => new Promise(resolve => setImmediate(resolve));
@@ -419,21 +419,31 @@ if (localNotes?.length) test("quoted tables in existing notes keep keyboard navi
       const first = state.doc.lineAt(widget.start).number;
       const count = widget.markdown.split("\n").length;
       if (count < 4 || first < 3 || first + count >= state.doc.lines) continue;
-      const kind = widget.indent.lists ? "nested" : "ordinary";
+      const kind = !widget.indent.depth ? "list table" : widget.indent.lists ? "nested quote" : "ordinary quote";
       if (samples.has(kind) || !/^\|[^|]+\|[^|]+\|/.test(widget.markdown)) continue;
       let from = first - 2;
-      if (kind === "nested") {
-        while (from > 1 && !/^\s*(?:[-*+]|\d+[.)])\s/.test(state.doc.line(from).text)) from--;
+      if (widget.indent.lists) {
+        // 从顶层项开始保留完整的父列表。单独取出缩进表格时应按代码处理。
+        while (from > 1 && !/^(?:[-*+]|\d+[.)])\s/.test(state.doc.line(from).text)) from--;
+      }
+      if (kind === "list table") {
+        const isolated = state.doc.sliceString(widget.start, state.doc.line(first + count - 1).to);
+        for (const sample of [isolated, widget.markdown]) {
+          // 默认光标在首行。检查完整索引，避免误把因光标展开的表格当作原生表格。
+          const { decorations } = editor(sample).field(plugin.previewField).index;
+          decorations.between(0, sample.length, (from, to, decoration) => assert.notEqual(decoration.spec.reveal, "table"));
+        }
       }
       const source = state.doc.sliceString(state.doc.line(from).from, state.doc.line(first + count + 1).to);
       samples.set(kind, { source, first: first - from + 1, count });
     }
   }
-  t.diagnostic(total + " quoted tables");
-  if (!samples.size) return t.skip("No quoted table with two body rows");
+  t.diagnostic(total + " nested tables");
+  if (!samples.size) return t.skip("No nested table with two body rows");
   for (const [kind, { source, first, count }] of samples) await t.test(kind, async t => {
     const view = mountEditor(t, source);
-    view.dispatch({ selection: { anchor: view.state.doc.line(first - 2).from } });
+    // 父列表可能很长。将视口移到表格下方的正文，否则虚拟滚动不会挂载末尾的表格。
+    view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true });
     await painted();
     const findTable = () => [...view.contentDOM.querySelectorAll(".typora-quote-table")].find(container =>
       view.state.doc.lineAt(view.posAtDOM(container)).number === first)?.querySelector("table");
@@ -448,6 +458,20 @@ if (localNotes?.length) test("quoted tables in existing notes keep keyboard navi
     };
     const table = findTable();
     assert.equal(table?.rows.length, count - 1);
+    if (kind === "list table") {
+      const container = table.closest(".paperlive-list-table");
+      assert.ok(container);
+      assert.equal(container.style.getPropertyValue("--paperlive-quote-depth"), "0");
+      const parents = markdown.parse(source, {}).filter(token =>
+        token.type === "list_item_open" && token.map[0] < first - 1 && token.map[1] >= first + count - 1);
+      assert.equal(container.style.getPropertyValue("--paperlive-outer-lists"), String(parents.length));
+      const { spacing } = view.state.field(plugin.previewField).index;
+      for (const number of [first - 1, first + count]) {
+        if (number > 1 && number < view.state.doc.lines && !view.state.doc.line(number).text.trim()) {
+          assert.ok(spacing.has(number));
+        }
+      }
+    }
     const columns = table.rows[0].cells.length;
     open(1, 0);
     assert.ok(key("ArrowDown", { shiftKey: true }));
