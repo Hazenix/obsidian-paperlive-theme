@@ -27,8 +27,18 @@
 }
 
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-nested-quote:not(.HyperMD-list-line) {
-  padding-inline-start: calc(var(--paperlive-bars) + var(--paperlive-marker-width)) !important;
+  padding-inline-start: calc(var(--paperlive-outer-lists, 0) * 30px + var(--paperlive-bars) + var(--paperlive-marker-width)) !important;
   text-indent: calc(-1 * var(--paperlive-marker-width)) !important;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-list-quote {
+  --indentation-guide-width: 0;
+  padding-inline-start: calc(var(--paperlive-outer-lists) * 30px + var(--paperlive-bars) + var(--paperlive-marker-width)) !important;
+  text-indent: calc(-1 * var(--paperlive-marker-width)) !important;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-list-quote::before {
+  inset-inline-start: calc(var(--paperlive-outer-lists) * 30px) !important;
 }
 
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-quote-continuation:not(.HyperMD-list-line) {
@@ -184,6 +194,17 @@
 
 /* CM6 的 break-spaces 会把渲染器留在 </table> 后的换行也算成一行。 */
 .markdown-source-view.mod-cm6.is-live-preview .typora-quote-table {
+  --table-offset: calc(var(--paperlive-outer-lists, 0) * 30px);
+  --quote-bar: var(--blockquote-border-thickness, 4px);
+  --quote-step: calc(15px + var(--quote-bar));
+  --quote-offset: calc(var(--paperlive-quote-depth, 1) * var(--quote-step));
+  /* 编辑器会把块控件居中。显式限制剩余宽度，防止嵌套表格伸出正文右边界。 */
+  margin-inline-start: var(--table-offset) !important;
+  width: calc(100% - var(--table-offset)) !important;
+  padding-inline-start: calc(var(--quote-offset) + var(--paperlive-inner-lists, 0) * 30px);
+  border-inline-start: none;
+  background: repeating-linear-gradient(to right, var(--blockquote-border-color) 0 var(--quote-bar),
+    transparent var(--quote-bar) var(--quote-step)) left top / var(--quote-offset) 100% no-repeat;
   white-space: normal;
 }
 
@@ -194,6 +215,10 @@
 
 .typora-quote-table :is(th, td) {
   overflow-wrap: break-word;
+}
+
+:is(.markdown-source-view.mod-cm6.is-live-preview, .markdown-reading-view) th[style*="--paperlive-column-share"] {
+  width: var(--paperlive-column-share);
 }
 
 .typora-quote-table :is(td, th):has(> .paperlive-cell-input) {
@@ -237,6 +262,7 @@
 
 .markdown-source-view.mod-cm6.is-live-preview .paperlive-space-quoted {
   border-inline-start: var(--blockquote-border-thickness, 4px) solid var(--blockquote-border-color);
+  margin-inline-start: calc(var(--paperlive-outer-lists, 0) * 30px) !important;
 }
 
 .markdown-source-view.mod-cm6.is-live-preview .paperlive-space-heading {

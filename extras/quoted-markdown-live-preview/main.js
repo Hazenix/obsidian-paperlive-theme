@@ -8,7 +8,7 @@ const listPadding = Decoration.mark({ class: "paperlive-list-padding" });
 const quotedListPattern = /^( *)([-+*]|\d{1,9}[.)])( +|$)/;
 const nestedQuotePrefix = Decoration.mark({ class: "paperlive-quote-prefix" });
 const quotedHeadingPattern = /^(?:[ \t]{0,3}>[ \t]*)+([#]{1,6})(?=[ \t])/;
-const quotedTableLinePattern = /^([ \t]{0,3}(?:>[ \t]*)+)(\|.*\|)[ \t]*$/;
+const quotedTableLinePattern = /^([ \t]*(?:>[ \t]*)+)(\|.*\|)[ \t]*$/;
 const tableSeparatorPattern = /^\|(?:[ \t]*:?-{3,}:?[ \t]*\|)+$/;
 
 // 引用表格没有原生单元格编辑器。只替换实际编辑的单元格，保留分隔线、空格和引用层级。
@@ -30,6 +30,43 @@ function cellRange(doc, start, row, column) {
 }
 
 const nextCell = new WeakMap();
+const tableNavigation = new WeakMap();
+
+// WebKit 按各列的自然宽度等比压缩表格。Blink 则会预留每列的最小宽度，
+// 导致中英文混排时短列过宽。仅设置占比，窄窗口下仍由浏览器保证最小内容宽度。
+function sizeTableColumns(table) {
+  const header = table.tHead?.rows[0];
+  if (!header || header.cells.length < 2 || !table.isConnected ||
+      table.querySelector("colgroup, [colspan], [rowspan], [width], .cm-editor, textarea, img")) return;
+  const cells = [...header.cells];
+  if (cells.some(cell => cell.style.width || cell.style.getPropertyValue("--paperlive-column-share"))) return;
+  const original = table.getAttribute("style");
+  let widths;
+  try {
+    table.style.setProperty("width", "max-content", "important");
+    table.style.setProperty("max-width", "none", "important");
+    widths = cells.map(cell => cell.getBoundingClientRect().width);
+  } finally {
+    if (original === null) table.removeAttribute("style");
+    else table.setAttribute("style", original);
+  }
+  const sum = widths.reduce((total, width) => total + width, 0);
+  if (!sum) return;
+  cells.forEach((cell, column) => {
+    cell.style.setProperty("--paperlive-column-share", widths[column] * 100 / sum + "%");
+  });
+}
+
+// 表格属于列表时，行首可能是多个制表符。独立缩进的代码示例仍然按代码处理。
+function indentColumns(text) {
+  let columns = 0;
+  for (const char of text) {
+    if (char === " ") columns++;
+    else if (char === "\t") columns += 4 - columns % 4;
+    else break;
+  }
+  return columns;
+}
 
 // 表格只有一行 Markdown。编辑时把换行标签还原为真实换行，行内代码和转义字符保持原样。
 function cellText(source) {
@@ -67,9 +104,96 @@ function pointerOffset(cell, event) {
   return { before: before.textContent, text: node.nodeType === 3 ? node.textContent : "", offset: point?.offset ?? legacy.startOffset };
 }
 
+// textarea 不提供光标所在的视觉行。只在有折行的格子里按上下键时测量，
+// 让原生选区先走完格内的软折行和 <br>，到边缘再切换到相邻单元格。
+function cellEdge(input, last) {
+  const text = input.value;
+  const doc = input.ownerDocument;
+  const style = doc.defaultView.getComputedStyle(input);
+  if (!input.clientWidth || input.scrollHeight <= parseFloat(style.lineHeight) + 1) {
+    return last ? [text.lastIndexOf("\n") + 1, text.length] : [0, text.split("\n", 1)[0].length];
+  }
+  const mirror = doc.createElement("div");
+  mirror.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;padding:0;border:0;white-space:pre-wrap";
+  mirror.style.width = input.clientWidth + "px";
+  for (const key of ["font", "lineHeight", "letterSpacing", "wordSpacing", "wordBreak", "overflowWrap", "tabSize"]) {
+    mirror.style[key] = style[key];
+  }
+  mirror.textContent = text + "\u200b";
+  doc.body.append(mirror);
+  try {
+    const range = doc.createRange();
+    const top = offset => {
+      range.setStart(mirror.firstChild, offset);
+      range.setEnd(mirror.firstChild, offset + 1);
+      return range.getBoundingClientRect().top;
+    };
+    const y = top(last ? text.length : 0);
+    const tolerance = parseFloat(style.lineHeight) / 2;
+    let low = 0, high = text.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (top(middle) < y + (last ? -tolerance : tolerance)) low = middle + 1;
+      else high = middle;
+    }
+    return last ? [low, text.length] : [0, text[low - 1] === "\n" ? low - 1 : low];
+  } finally {
+    mirror.remove();
+  }
+}
+
+// 只跳过表格与相邻段落之间的一行留白。连续空行中仍有用户可编辑的行。
+function tableNeighbor(doc, number, step) {
+  const adjacent = number + step;
+  if (adjacent < 1 || adjacent > doc.lines) return null;
+  const line = doc.line(adjacent);
+  if (adjacent + step < 1 || adjacent + step > doc.lines ||
+      !/^(?:[ \t]*>)*[ \t]*$/.test(line.text)) return line;
+  return doc.line(adjacent + step);
+}
+
+function enterQuotedTable(view, down) {
+  const { doc, selection } = view.state;
+  if (!selection.main.empty || selection.ranges.length !== 1 || view.state.readOnly ||
+      !view.state.facet(EditorView.editable)) return false;
+  const line = doc.lineAt(selection.main.head);
+  const adjacent = tableNeighbor(doc, line.number, down ? 1 : -1);
+  if (!adjacent || !quotedTableLinePattern.test(adjacent.text)) return false;
+  for (const container of view.contentDOM.querySelectorAll(".typora-quote-table")) {
+    const table = tableNavigation.get(container);
+    if (!table || (down ? table.first : table.last) !== adjacent.number) continue;
+    const caret = view.coordsAtPos(selection.main.head);
+    const edge = view.coordsAtPos(down ? line.to : line.from, down ? -1 : 1);
+    if (!caret || !edge || caret.bottom <= edge.top || caret.top >= edge.bottom) return false;
+    return table.enter(down, caret.left);
+  }
+  return false;
+}
+
 function enableTableEditing(view, container, start) {
-  const cells = [...container.querySelectorAll("th, td")];
+  // 渲染公式时文档可能已被重新加载或切换，旧控件不要再查行号或接管焦点。
+  if (!view.dom.contains(container) || start > view.state.doc.length) return;
+  const table = container.querySelector("table");
+  if (!table?.rows.length) return;
+  const cells = [...table.rows].flatMap(row => [...row.cells]);
+  const first = view.state.doc.lineAt(start).number;
+  const last = first + table.rows.length;
+  if (last > view.state.doc.lines) return;
+  sizeTableColumns(table);
+  view.requestMeasure?.();
   let finish;
+  tableNavigation.set(container, {
+    first, last,
+    enter(down, x) {
+      const row = table.rows[down ? 0 : table.rows.length - 1];
+      const cell = [...row.cells].find(cell => cell.getBoundingClientRect().right >= x) ?? row.cells[row.cells.length - 1];
+      if (!cell || finish) return false;
+      const rect = cell.getBoundingClientRect();
+      const point = pointerOffset(cell, { clientX: x, clientY: down ? rect.top + 10 : rect.bottom - 10 });
+      edit(cells.indexOf(cell), { offset: point?.before.length ?? 0, last: !down, entry: view.state.selection.main.head });
+      return Boolean(finish);
+    },
+  });
   function edit(index, pointer) {
     const cell = cells[index];
     if (!cell || view.state.readOnly || !view.state.facet(EditorView.editable)) return;
@@ -100,7 +224,7 @@ function enableTableEditing(view, container, start) {
     }
     resize();
     input.addEventListener("input", resize);
-    finish = (save, next, focus = true, nextPointer) => {
+    finish = (save, { next, focus = true, nextPointer, insertRow = false } = {}) => {
       if (!finish || !cell.contains(input)) return;
       finish = null;
       // 点击、取消和外部同步都不能触发对旧偏移的写入。
@@ -108,10 +232,22 @@ function enableTableEditing(view, container, start) {
       cell.replaceChildren(...original);
       cell.style.width = previousWidth;
       if (!view.state.doc.eq(doc) || !view.dom.contains(container)) return;
-      if (save && value !== range.value && !view.state.readOnly && view.state.facet(EditorView.editable)) {
-        if (cells[next]) nextCell.set(view, { start, index: next, pointer: nextPointer });
-        view.dispatch({ changes: { from: range.from, to: range.to, insert: value }, userEvent: "input.type" });
-        if (cells[next]) return;
+      if (save && (insertRow || value !== range.value) && !view.state.readOnly && view.state.facet(EditorView.editable)) {
+        const changes = [];
+        if (value !== range.value) changes.push({ from: range.from, to: range.to, insert: value });
+        if (insertRow) {
+          // 表头的下一行是对齐标记。保留这行，单元格修改和插行共用一次撤销。
+          const after = doc.line(first + row + 1);
+          const prefix = quotedTableLinePattern.exec(after.text)[1];
+          changes.push({ from: after.to, insert: "\n" + prefix + "|" + "   |".repeat(table.rows[0].cells.length) });
+        }
+        const pending = { start, index: next, pointer: nextPointer };
+        if (insertRow || cells[next]) nextCell.set(view, pending);
+        view.dispatch({ changes, userEvent: insertRow ? "input.insert" : "input.type" });
+        if (insertRow || cells[next]) {
+          pending.doc = view.state.doc;
+          return;
+        }
       } else if (cells[next]) {
         edit(next, nextPointer);
         return;
@@ -120,16 +256,67 @@ function enableTableEditing(view, container, start) {
     };
     input.addEventListener("keydown", event => {
       event.stopPropagation();
-      if (event.isComposing || !["Enter", "Tab", "Escape"].includes(event.key)) return;
-      if (event.key === "Enter" && event.shiftKey) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) return;
+      const key = event.key;
+      if ((event.metaKey || event.ctrlKey) && key !== "Enter") return;
+      if (key === "Enter" && event.shiftKey) return;
+      if ((key === "Enter" && (event.metaKey || event.ctrlKey)) ||
+          (key === "Tab" && !event.shiftKey && index === cells.length - 1)) {
+        event.preventDefault();
+        const target = (row + 1) * table.rows[0].cells.length + (key === "Tab" ? 0 : column);
+        finish?.(true, { next: target, insertRow: true });
+        return;
+      }
+      if (!event.shiftKey && (key === "ArrowUp" || key === "ArrowDown") &&
+          (input.selectionStart === input.selectionEnd ||
+           (input.selectionStart === 0 && input.selectionEnd === input.value.length))) {
+        const down = key === "ArrowDown";
+        const step = down ? 1 : -1;
+        const [left, right] = cellEdge(input, down);
+        const position = down ? input.selectionEnd : input.selectionStart;
+        if (position < left || position > right) return;
+        const adjacent = table.rows[row + step]?.cells[column];
+        if (adjacent) {
+          event.preventDefault();
+          const nextPointer = { offset: position - left, last: !down, entry: pointer?.entry };
+          finish?.(true, { next: cells.indexOf(adjacent), nextPointer });
+        } else {
+          const neighbor = tableNeighbor(doc, down ? last : first, step);
+          if (!neighbor || !doc.eq(view.state.doc)) return;
+          event.preventDefault();
+          const back = pointer?.entry >= neighbor.from && pointer.entry <= neighbor.to;
+          finish?.(true, { focus: false });
+          const line = view.state.doc.line(neighbor.number);
+          const prefix = /^(?:[ \t]*>[ \t]?)+/.exec(line.text)?.[0].length ?? 0;
+          const anchor = back ? line.from + pointer.entry - neighbor.from : down ? line.from + prefix : line.to;
+          view.dispatch({ selection: { anchor }, scrollIntoView: true });
+          view.focus();
+        }
+        return;
+      }
+      if (!event.shiftKey && input.selectionStart === input.selectionEnd &&
+          ((key === "ArrowLeft" && input.selectionStart === 0) ||
+           (key === "ArrowRight" && input.selectionEnd === input.value.length))) {
+        const left = key === "ArrowLeft";
+        const next = index + (left ? -1 : 1);
+        if (!cells[next]) return;
+        event.preventDefault();
+        finish?.(true, { next, nextPointer: { offset: left ? Infinity : 0, last: left } });
+        return;
+      }
+      if (!["Enter", "Tab", "Escape"].includes(key)) return;
       event.preventDefault();
       const next = event.key === "Tab" ? index + (event.shiftKey ? -1 : 1) : undefined;
-      finish?.(event.key !== "Escape", next);
+      finish?.(event.key !== "Escape", { next });
     });
-    input.addEventListener("blur", () => finish?.(true, undefined, false), { once: true });
+    input.addEventListener("blur", () => finish?.(true, { focus: false }), { once: true });
     input.focus({ preventScroll: true });
     if (pointer === undefined) {
       input.select();
+    } else if (pointer?.last !== undefined) {
+      const [left, right] = cellEdge(input, pointer.last);
+      const caret = Math.min(right, left + pointer.offset);
+      input.setSelectionRange(caret, caret);
     } else {
       let caret = draft.text.length;
       if (pointer && draft.text.startsWith(pointer.before)) caret = pointer.before.length;
@@ -138,6 +325,9 @@ function enableTableEditing(view, container, start) {
         if (at >= 0 && at === draft.text.lastIndexOf(pointer.text)) caret = at + pointer.offset;
       }
       input.setSelectionRange(caret, caret);
+    }
+    if (pointer === undefined || pointer?.last !== undefined) {
+      input.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     }
   }
 
@@ -151,14 +341,14 @@ function enableTableEditing(view, container, start) {
       view.focus();
     } else {
       const pointer = pointerOffset(cells[index], event);
-      if (finish) finish(true, index, true, pointer);
+      if (finish) finish(true, { next: index, nextPointer: pointer });
       else edit(index, pointer);
     }
   });
   const pending = nextCell.get(view);
   if (pending?.start === start && view.dom.contains(container)) {
     nextCell.delete(view);
-    edit(pending.index, pending.pointer);
+    if (pending.doc === view.state.doc) edit(pending.index, pending.pointer);
   }
 }
 
@@ -172,13 +362,17 @@ class QuotedTableWidget extends WidgetType {
   }
 
   eq(other) {
-    return this.markdown === other.markdown && this.start === other.start && this.indent === other.indent;
+    return this.markdown === other.markdown && this.start === other.start &&
+      this.indent.lists === other.indent.lists && this.indent.inner === other.indent.inner &&
+      this.indent.depth === other.indent.depth;
   }
 
   toDOM(view) {
     const container = view.dom.ownerDocument.createElement("div");
     container.className = "typora-quote-table markdown-rendered";
-    container.style.marginInlineStart = `${this.indent}ch`;
+    container.style.setProperty("--paperlive-outer-lists", this.indent.lists);
+    container.style.setProperty("--paperlive-inner-lists", this.indent.inner);
+    container.style.setProperty("--paperlive-quote-depth", this.indent.depth);
     void MarkdownRenderer.renderMarkdown(this.markdown, container, "", this.plugin)
       .then(() => renderFormulas(container, this.markdown))
       .then(() => enableTableEditing(view, container, this.start))
@@ -187,7 +381,7 @@ class QuotedTableWidget extends WidgetType {
   }
 }
 
-function getQuotedTable(doc, firstLineNumber) {
+function getQuotedTable(doc, firstLineNumber, lists) {
   if (firstLineNumber >= doc.lines) return null;
   const header = doc.line(firstLineNumber);
   const headerMatch = quotedTableLinePattern.exec(header.text);
@@ -196,6 +390,9 @@ function getQuotedTable(doc, firstLineNumber) {
   const separatorMatch = quotedTableLinePattern.exec(separator.text);
   if (!separatorMatch || separatorMatch[1] !== headerMatch[1] ||
       !tableSeparatorPattern.test(separatorMatch[2])) return null;
+  // 引用外的列表连同竖线一起右移。引用内的列表只右移表格。
+  const levels = headerMatch[1].split(">");
+  const inner = Math.floor(indentColumns(levels.at(-1)) / 4);
 
   const rows = [headerMatch[2], separatorMatch[2]];
   let lastLine = separator;
@@ -211,7 +408,7 @@ function getQuotedTable(doc, firstLineNumber) {
     to: lastLine.to,
     lastLineNumber: lastLine.number,
     markdown: rows.join("\n"),
-    indent: /^\s*/.exec(headerMatch[1])[0].length,
+    indent: { lists, inner, depth: levels.length - 1 },
   };
 }
 
@@ -474,6 +671,9 @@ class FormulaWidget extends WidgetType {
 // 部分版本返回整篇文档，部分渲染器只传当前段。必须按段定位，避免把后面的 f(x) 当作前一段的 x。
 const readingSources = new WeakMap();
 function renderReadingMath(element, context) {
+  for (const table of element.querySelectorAll("table:not(.typora-quote-table *, .cm-table-widget *, .callout *)")) {
+    if (table.closest(".markdown-reading-view")) sizeTableColumns(table);
+  }
   // :only-child 无法排除图片前后的文本节点，直接用它居中会把行内图标也挤到下一行。
   for (const image of element.querySelectorAll("p > :is(img, .image-embed):only-child")) {
     const standalone = [...image.parentElement.childNodes].every(node => node === image || !node.textContent.trim());
@@ -675,6 +875,7 @@ class WidgetPreview {
       }
       for (const widget of view.contentDOM.querySelectorAll(".cm-table-widget")) {
         const table = widget.querySelector("table.table-editor");
+        if (table) sizeTableColumns(table);
         if (!table || !/[([]/.test(table.textContent)) continue;
         const doc = view.state.doc;
         const header = doc.lineAt(view.posAtDOM(widget, 0)).number;
@@ -720,17 +921,19 @@ const paragraphGap = Decoration.replace({ block: true, widget: new ParagraphGap(
 
 // 跨块的空行只提供显示间距，不把表格、列表等边界并入退格范围。
 class BlockSpace extends WidgetType {
-  constructor(kind, depth) {
+  constructor(kind, depth, lists) {
     super();
     this.depth = depth;
+    this.lists = lists;
     this.className = "paperlive-block-space paperlive-space-" + kind + (depth ? " paperlive-space-quoted" : "");
   }
 
-  eq(other) { return other.className === this.className && other.depth === this.depth; }
+  eq(other) { return other.className === this.className && other.depth === this.depth && other.lists === this.lists; }
 
   toDOM(view) {
     const space = view.dom.ownerDocument.createElement("div");
     space.className = this.className;
+    if (this.lists) space.style.setProperty("--paperlive-outer-lists", this.lists);
     if (this.depth > 1) {
       space.classList.add("paperlive-nested-quote");
       space.style.setProperty("--paperlive-quote-depth", String(this.depth));
@@ -742,13 +945,13 @@ class BlockSpace extends WidgetType {
 
 const listItem = /^\s*(?:[-*+]|\d+[.)])\s+/;
 const tableRow = /^\s*\|.*\|\s*$/;
-const quoteMarker = /^(?: {0,3}>[ \t]?)+/;
+const quoteMarker = /^[ \t]*>[ \t]?(?: {0,3}>[ \t]?)*/;
 function quoteDepth(line) {
   const marker = quoteMarker.exec(line);
   return marker ? marker[0].split(">").length - 1 : 0;
 }
 const blockSpaces = new Map();
-function blockSpace(lines, index, inCallout) {
+function blockSpace(lines, index, inCallout, lists) {
   let before = lines[index - 1];
   let after = lines[index + 1];
   if (before == null || after == null) return null;
@@ -770,9 +973,9 @@ function blockSpace(lines, index, inCallout) {
   else if (listItem.test(before) && listItem.test(after)) kind = "list";
   else if (!depth && ![before, after].some(text =>
     listItem.test(text) || quoteMarker.test(text) || /^(?:\\\[|\\\]|\$\$|!\[)/.test(text))) return null;
-  const key = depth + "-" + kind;
+  const key = depth + "-" + lists + "-" + kind;
   if (!blockSpaces.has(key)) {
-    blockSpaces.set(key, Decoration.replace({ block: true, widget: new BlockSpace(kind, depth), reveal: "spacing" }));
+    blockSpaces.set(key, Decoration.replace({ block: true, widget: new BlockSpace(kind, depth, lists), reveal: "spacing" }));
   }
   return blockSpaces.get(key);
 }
@@ -929,12 +1132,16 @@ function quotedItem(content, columns) {
   return parent ? { level: columns.length, width: parent, marker: null } : null;
 }
 
-function decorateQuote(decorations, from, prefix, depth, item, repair = false) {
-  if (!item && depth === 1 && !repair) return;
+function decorateQuote(decorations, from, prefix, depth, item, repair, lists) {
+  if (!item && depth === 1 && !repair && !lists) return;
   const classes = ["paperlive-nested-quote"];
   const styles = ["--paperlive-quote-depth:" + depth];
   const start = from + prefix.length;
   if (repair) classes.push("HyperMD-quote", "paperlive-recovered-quote");
+  if (lists) {
+    classes.push("paperlive-list-quote");
+    styles.push("--paperlive-outer-lists:" + lists);
+  }
   decorations.push(nestedQuotePrefix.range(from, start));
   if (item) {
     classes.push("paperlive-quote-item", "paperlive-quote-level-" + Math.min(item.level, 3));
@@ -1017,6 +1224,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   let calloutDepth = 0;
   let repairQuote = false;
   const listColumns = [];
+  const outerLists = [];
   let previousDepth = 0;
   let lastSeparator = -2;
   let start = 0;
@@ -1024,7 +1232,17 @@ function indexDocument(doc, plugin, notePath, softReturns) {
     const line = lines[index];
     const from = start;
     start += line.length + 1;
-    const quote = quoteMarker.exec(line);
+    // 保存每层列表正文的起始列，给引用正文、段间留白和表格共享。
+    // 超过父项正文三列的额外缩进是代码，不把里面的表格示例变成控件。
+    const indent = indentColumns(line);
+    if (line.trim()) {
+      while (outerLists.length && indent < outerLists.at(-1)) outerLists.pop();
+    }
+    const withinList = indent - (outerLists.at(-1) ?? 0) <= 3;
+    const marker = withinList && /^\s*([-+*]|\d+[.)])\s+/.exec(line);
+    if (marker) outerLists.push(indent + marker[1].length + 1);
+    const quote = withinList && quoteMarker.exec(line);
+    const lists = quote ? outerLists.length : 0;
     const depth = quote ? quote[0].split(">").length - 1 : 0;
     // 嵌套提示块结束后，外层引用仍然可以分段。
     if (depth < calloutDepth) calloutDepth = 0;
@@ -1080,7 +1298,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         lastSeparator = index;
       } else {
         decorations.push(blankLine.range(from));
-        const space = canSpace && blockSpace(lines, index, inCallout);
+        const space = canSpace && (!line || quote) && blockSpace(lines, index, inCallout, lists);
         if (space) {
           decorations.push(space.range(from, from + line.length));
           lastSeparator = index;
@@ -1100,14 +1318,14 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         boundaries.push(textBoundary(lines[previous].slice(quotedText[previous]), content, end, from + quotedText[index]));
       }
       if (!content.trim()) {
-        decorateQuote(decorations, from, quote[0], depth, null, repairQuote);
+        decorateQuote(decorations, from, quote[0], depth, null, repairQuote, lists);
         continue;
       }
     } else if (body[index - 1] && line.startsWith("<u>") && lines[index - 1].endsWith("</u>")) {
       boundaries.push(textBoundary(lines[index - 1], line, from - 1, from));
     }
 
-    const table = line.includes(">") && line.includes("|") && getQuotedTable(doc, index + 1);
+    const table = quote && !inCallout && line.includes("|") && getQuotedTable(doc, index + 1, lists);
     if (table) {
       decorations.push(Decoration.replace({
         widget: new QuotedTableWidget(plugin, table.markdown, table.from, table.indent),
@@ -1154,7 +1372,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
 
     if (quote && !inCallout) {
       if (!repairQuote && hasUnderlinedGeneric(content)) repairQuote = true;
-      decorateQuote(decorations, from, quote[0], depth, item, repairQuote);
+      decorateQuote(decorations, from, quote[0], depth, item, repairQuote, lists);
       if (repairQuote) restoreQuoteFormatting(decorations, outer, from + quote[0].length, content);
     }
     while (formulaIndex < formulas.length && formulas[formulaIndex].from < start) {
@@ -1271,6 +1489,10 @@ module.exports = class QuoteListLivePreview extends Plugin {
         keydown(event, view) {
           if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !event.isComposing && !view.composing &&
               !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+            if (view.state.field(field, false) && !event.defaultPrevented && event.keyCode !== 229 &&
+                event.target.closest(".cm-content") === view.contentDOM &&
+                !view.dom.ownerDocument.querySelector(".suggestion-container, .cm-tooltip-autocomplete") &&
+                enterQuotedTable(view, event.key === "ArrowDown")) return true;
             // 仅标记同一个按键触发的选区变化。补全菜单或文档边缘可能消耗本次按键。
             const start = view.state;
             verticalMoves.add(start);

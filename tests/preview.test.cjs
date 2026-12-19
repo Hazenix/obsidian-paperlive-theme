@@ -63,7 +63,18 @@ if (localNotes?.length) test("existing notes keep a caret stop between separator
       if (value.spec.reveal !== "spacing" && !value.spec.paragraphGap) return;
       const line = state.doc.lineAt(from);
       assert.ok(line.number > previous + 1, "Adjacent separators at line " + line.number);
-      assert.ok(from === line.from && to === line.to && /^(?: {0,3}>[ \t]?)*[ \t]*$/.test(line.text));
+      assert.ok(from === line.from && to === line.to);
+      const inList = value.spec.widget.lists > 0;
+      if (inList) {
+        // 列表下的引用允许制表符和超过三列的缩进。分隔行仍须与相邻行处于同一列表。
+        const prefix = line.text.match(/^[ \t]+(?=>)/)?.[0];
+        assert.ok(prefix && /^(?: {0,3}>[ \t]?)+[ \t]*$/.test(line.text.slice(prefix.length)));
+        for (const number of [line.number - 1, line.number + 1]) {
+          assert.ok(state.doc.line(number).text.startsWith(prefix + ">"));
+        }
+      } else {
+        assert.ok(/^(?: {0,3}>[ \t]?)*[ \t]*$/.test(line.text));
+      }
       const depth = line.text.split(">").length - 1;
       if (depth > 1) {
         assert.equal(value.spec.widget.depth, depth);
@@ -141,6 +152,9 @@ if (localNotes?.length) test("existing underlines match inline Markdown without 
 function mountEditor(t, doc, preview = true) {
   const { history } = require("@codemirror/commands");
   const win = document.defaultView;
+  // jsdom 不做布局。CodeMirror 的异步测量需要 Range API，实际折行和像素位置在浏览器中检查。
+  win.Range.prototype.getClientRects ??= () => [];
+  win.Range.prototype.getBoundingClientRect ??= () => new win.DOMRect();
   win.requestAnimationFrame = callback => setTimeout(callback, 16);
   win.cancelAnimationFrame = clearTimeout;
   const prior = { window: global.window, document: global.document, Window: global.Window, MutationObserver: global.MutationObserver };
@@ -294,6 +308,87 @@ if (localNotes?.length) test("split quote prefixes and inline generic types keep
     return;
   }
   t.skip("No quoted list with an underlined generic type found");
+});
+
+if (localNotes?.length) test("quoted tables in existing notes keep keyboard navigation and row edits local", async t => {
+  const { undo } = require("@codemirror/commands");
+  const win = document.defaultView;
+  const painted = () => new Promise(resolve => setImmediate(resolve));
+  const samples = new Map();
+  let total = 0;
+  for (const path of localNotes) {
+    const doc = readFileSync(path, "utf8");
+    const state = editor(doc);
+    for (const widget of widgets(state, "table")) {
+      total++;
+      const first = state.doc.lineAt(widget.start).number;
+      const count = widget.markdown.split("\n").length;
+      if (count < 4 || first < 3 || first + count >= state.doc.lines) continue;
+      const kind = widget.indent.lists ? "nested" : "ordinary";
+      if (samples.has(kind) || !/^\|[^|]+\|[^|]+\|/.test(widget.markdown)) continue;
+      let from = first - 2;
+      if (kind === "nested") {
+        while (from > 1 && !/^\s*(?:[-*+]|\d+[.)])\s/.test(state.doc.line(from).text)) from--;
+      }
+      const source = state.doc.sliceString(state.doc.line(from).from, state.doc.line(first + count + 1).to);
+      samples.set(kind, { source, first: first - from + 1, count });
+    }
+  }
+  t.diagnostic(total + " quoted tables");
+  if (!samples.size) return t.skip("No quoted table with two body rows");
+  for (const [kind, { source, first, count }] of samples) await t.test(kind, async t => {
+    const view = mountEditor(t, source);
+    view.dispatch({ selection: { anchor: view.state.doc.line(first - 2).from } });
+    await painted();
+    const findTable = () => [...view.contentDOM.querySelectorAll(".typora-quote-table")].find(container =>
+      view.state.doc.lineAt(view.posAtDOM(container)).number === first)?.querySelector("table");
+    const cell = () => view.contentDOM.querySelector("textarea.paperlive-cell-input");
+    const open = (row, column) => findTable().rows[row].cells[column].dispatchEvent(
+      new win.MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    const key = (key, options = {}) => cell().dispatchEvent(
+      new win.KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...options }));
+    const assertPosition = (row, column) => {
+      assert.equal(cell()?.closest("tr").rowIndex, row);
+      assert.equal(cell()?.closest("td,th").cellIndex, column);
+    };
+    const table = findTable();
+    assert.equal(table?.rows.length, count - 1);
+    const columns = table.rows[0].cells.length;
+    open(1, 0);
+    assert.ok(key("ArrowDown", { shiftKey: true }));
+    assert.ok(key("Enter", { isComposing: true, metaKey: true }));
+    key("ArrowDown");
+    assertPosition(2, 0);
+    key("ArrowUp");
+    assertPosition(1, 0);
+    cell().setSelectionRange(cell().value.length, cell().value.length);
+    key("ArrowRight");
+    assertPosition(1, 1);
+    key("ArrowLeft");
+    assertPosition(1, 0);
+    key("Escape");
+    assert.ok(view.state.doc.toString() === source);
+    // 用原表头和末行验证插入位置。整次操作（包括本格的改动）只需撤销一次。
+    for (const header of [true, false]) {
+      const row = header ? 0 : count - 2;
+      open(row, columns - 1);
+      if (header) cell().value += cell().value;
+      if (header) key("Enter", { metaKey: true });
+      else key("Tab");
+      await painted();
+      assertPosition(row + 1, header ? columns - 1 : 0);
+      assert.equal(findTable().rows.length, count);
+      const doc = view.state.doc;
+      const prior = doc.line(first + row + 1).text;
+      const added = doc.line(first + row + 2).text;
+      assert.ok(added.startsWith(prior.slice(0, prior.indexOf("|")) + "|"));
+      assert.equal(added.split("|").length, columns + 2);
+      key("Escape");
+      assert.ok(undo(view));
+      await painted();
+      assert.ok(view.state.doc.toString() === source);
+    }
+  });
 });
 
 if (localNotes?.length) test("Enter keeps the original quote depth and never joins different levels", t => {

@@ -20,7 +20,10 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 切到另一个分栏 | 收起原分栏中的公式、引用表格和代码源码，保留编辑位置 |
 | 点击引用表格的单元格 | 编辑该格的 Markdown，按 Enter 或移开焦点确认 |
 | 引用表格内按 Shift+Enter | 在单元格内换行。保存时新增的换行写为 `<br>`，不拆分表格行 |
-| Tab / Shift+Tab | 确认当前格并向后或向前移动 |
+| ↑ / ↓ | 从相邻正文进入引用表格，沿同列移动。多行单元格先在格内逐行移动，越过表头或末行回到正文 |
+| ← / → | 在格内移动，到文字边界后进入相邻单元格 |
+| Tab / Shift+Tab | 确认当前格并向后或向前移动。末格按 Tab 追加一行 |
+| ⌘ Enter / Ctrl+Enter | 在当前行下方插入空行并进入同一列。若光标在表头，新增行位于对齐标记之后 |
 | Esc | 取消当前格的修改 |
 | Option / Alt + 单击引用表格 | 展开整张表的 Markdown，可调整列对齐或增减行列 |
 
@@ -34,7 +37,7 @@ Two soft breaks can look like a paragraph break in saved Markdown. The editor re
 
 连续两次段内换行写入文件后可能与分段相同。编辑期间插件会记住两次换行，不会向笔记添加隐藏字符。重新打开笔记后可能按段落显示。
 
-Click a formula to edit TeX. Click a quoted table cell to edit its Markdown. Shift+Enter inserts a line break in the cell. Enter or blur commits the change, Tab and Shift+Tab move between cells, and Escape cancels. Option/Alt-click opens the table source. Normal tables keep Obsidian's native editor.
+Click a formula to edit TeX. Click a quoted table cell to edit its Markdown. Shift+Enter inserts a line break in the cell. Enter or blur commits the change, Tab and Shift+Tab move between cells, and Escape cancels. Arrow keys navigate across cell boundaries and follow wrapped lines. Use Cmd/Ctrl+Enter to insert a row below, or Tab in the last cell to append a row. Option/Alt-click opens the table source. Normal tables keep Obsidian's native editor.
 
 普通表格沿用 Obsidian 原生编辑器。引用表格需有首尾竖线、有效分隔行和一致的引用前缀。预览不会批量改写笔记。确认单元格修改时只更新该格，原有表格分隔线和其余单元格保持不变。源码模式不启用预览。
 
