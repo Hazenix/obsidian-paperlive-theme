@@ -67,23 +67,31 @@ if (localNotes?.length) test("existing notes keep a caret stop between separator
       assert.ok(from === line.from && to === end.to);
       if (end.number !== line.number) {
         assert.equal(end.number, line.number + 1);
-        assert.match(line.text, /^ {0,3}$/);
-        assert.equal(end.length, 0);
         const before = state.doc.line(line.number - 1).text;
         const after = state.doc.line(end.number + 1).text;
         const heading = /^ {0,3}#{1,6}[ \t]/;
-        if (line.length) {
+        const item = /^\s*(?:[-+*]|\d+[.)])\s/;
+        if (line.text.endsWith(">")) {
+          assert.match(line.text, /^(?:[ \t]*>)+$/);
+          assert.equal(end.text, line.text);
+          assert.ok(before.startsWith(line.text) && (before === line.text + " " || before.slice(line.length).trim()));
+          assert.ok(after.startsWith(line.text) && heading.test(after.slice(line.length)));
+          assert.equal(value.spec.widget.className, "paperlive-block-space paperlive-space-heading paperlive-space-quoted");
+        } else if (line.length) {
+          assert.match(line.text, /^ {1,3}$/);
+          assert.equal(end.length, 0);
           assert.equal(value.spec.widget.className, "paperlive-block-space paperlive-space-paragraph");
           assert.ok(before.trim());
           let next = end.number + 1;
           while (next <= state.doc.lines && !state.doc.line(next).length) next++;
           assert.ok(next <= state.doc.lines && state.doc.line(next).text.trim());
           assert.ok(!heading.test(before) && !heading.test(after));
-        } else if (heading.test(before) || heading.test(after)) {
-          assert.equal(value.spec.widget.className, "paperlive-block-space paperlive-space-heading");
         } else {
-          assert.equal(value.spec.widget.className, "paperlive-block-space paperlive-space-paragraph");
-          assert.ok([before, after].some(text => /^\s*(?:>|(?:[-+*]|\d+[.)])\s)/.test(text)));
+          assert.equal(end.length, 0);
+          const kind = heading.test(before) || heading.test(after) ? "heading" :
+            item.test(before) && item.test(after) ? "list" : "paragraph";
+          if (kind === "paragraph") assert.ok([before, after].some(text => /^\s*>/.test(text) || item.test(text)));
+          assert.equal(value.spec.widget.className, "paperlive-block-space paperlive-space-" + kind);
         }
         positions.push(to);
       }
@@ -406,6 +414,46 @@ if (localNotes?.length) test("blank lines after headings and beside lists, quote
         assert.ok(deleteCharBackward(view));
         assert.ok(view.state.doc.toString() === text);
       }
+    }
+  });
+});
+
+if (localNotes?.length) test("paired list and quoted heading gaps keep new lines editable", async t => {
+  const { deleteCharBackward, undo, redo } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    const quote = /^> {1,2}\p{L}[^\n|]*\n>\n>\n> {1,3}#{1,6} [^\n]+/mu.exec(text);
+    if (quote) samples.set("heading", quote[0]);
+    const items = /^ {0,3}[-*+] \S.*\n\n\n {0,3}[-*+] \S.*/m.exec(text);
+    if (items) samples.set("list", items[0]);
+  }
+  if (!samples.size) return t.skip("No paired list or quoted heading gaps found");
+  for (const [kind, source] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, source);
+    const count = () => view.contentDOM.querySelectorAll(".paperlive-space-" + kind).length;
+    const move = anchor => view.dispatch({ selection: { anchor } });
+    assert.equal(count(), 1);
+    for (const number of [2, 3]) {
+      move(view.state.doc.line(number).to);
+      assert.equal(count(), 0);
+      move(0);
+      assert.equal(count(), 1);
+    }
+    if (kind !== "heading") return;
+    const first = view.state.doc.line(1).to;
+    for (const shiftKey of [true, false]) {
+      move(first);
+      assert.ok(pressReturn(view, { shiftKey }));
+      const inserted = shiftKey ? "\n> " : "\n>\n> ";
+      assert.ok(view.state.doc.toString() === source.slice(0, first) + inserted + source.slice(first));
+      assert.equal(view.state.selection.main.head, first + inserted.length);
+      assert.equal(count(), 1);
+      assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, 3);
+      assert.ok(undo(view) && redo(view));
+      assert.equal(count(), 1);
+      assert.ok(deleteCharBackward(view));
+      assert.ok(view.state.doc.toString() === source);
     }
   });
 });
@@ -765,6 +813,85 @@ if (localNotes?.length) test("ArrowUp from a wrapped quote lands on text instead
     assert.equal(view.state.selection.main.goalColumn, 49);
     assert.ok(view.state.doc.toString() === source);
   });
+});
+
+if (localNotes?.length) test("vertical moves keep heading and list prefixes out of the typing position", async t => {
+  const { EditorSelection } = require("@codemirror/state");
+  const { cursorCharBackward } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    const lines = readFileSync(path, "utf8").split(/\r?\n/);
+    for (const line of lines) {
+      const lead = /^(> )?(#{1,6}|[-+*]|\d+[.)]) +(?=\p{L}{2})/u.exec(line);
+      if (!lead || line.includes("|") || line.includes("![")) continue;
+      const kind = (lead[1] ? "quoted " : "") + (lead[2][0] === "#" ? "heading" :
+        lead[2].length > 1 ? "number" : "bullet");
+      if (!samples.has(kind)) samples.set(kind, { line, width: lead[0].length });
+    }
+  }
+  if (!samples.size) return t.skip("No headings or lists found");
+  for (const [kind, { line, width }] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, line);
+    const move = (pos, userEvent = "select.keyboard") => view.dispatch({
+      selection: EditorSelection.create([EditorSelection.cursor(pos, -1, undefined, 11)]), userEvent,
+    });
+    const press = (key, options) => view.contentDOM.dispatchEvent(
+      new document.defaultView.KeyboardEvent("keydown", { key, bubbles: true, ...options }));
+    for (const key of ["ArrowUp", "ArrowDown"]) {
+      for (const pos of [0, width - 1, width + 1]) {
+        move(width, "select.pointer");
+        // jsdom 无法测量坐标，模拟编辑器在缩进、分隔空格和正文中的三个命中点。
+        press(key);
+        move(pos);
+        const cursor = view.state.selection.main;
+        assert.equal(cursor.head, Math.max(width, pos));
+        assert.equal(cursor.goalColumn, 11);
+        if (kind.endsWith("heading")) assert.ok(!view.contentDOM.textContent.startsWith(line.slice(0, width)));
+      }
+      move(width);
+      assert.ok(cursorCharBackward(view));
+      assert.equal(view.state.selection.main.head, width - 1);
+      if (kind.endsWith("heading")) assert.ok(view.contentDOM.textContent.startsWith(line.slice(0, width)));
+      const marker = line.startsWith("> ") ? 2 : 0;
+      move(marker, "select.pointer");
+      assert.equal(view.state.selection.main.head, marker);
+      if (kind.endsWith("heading")) assert.ok(view.contentDOM.textContent.startsWith(line.slice(0, width)));
+      move(width);
+      press(key, { shiftKey: true });
+      move(0);
+      assert.equal(view.state.selection.main.head, 0);
+    }
+    assert.ok(view.state.doc.toString() === line);
+  });
+});
+
+if (localNotes?.length) test("ArrowUp skips a marker-only row above an existing long URL", t => {
+  const { EditorSelection } = require("@codemirror/state");
+  for (const path of localNotes) {
+    const match = /^([-+*] .+)\n(\t[-+*] )https?:\/\/\S{60,}$/m.exec(readFileSync(path, "utf8").replace(/\r\n?/g, "\n"));
+    if (!match) continue;
+    const view = mountEditor(t, match[0]);
+    const line = view.state.doc.line(2);
+    const first = line.from + match[2].length;
+    view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(first, 1, undefined, 0)]) });
+    view.coordsAtPos = pos => {
+      const top = pos < line.from ? 0 : pos < first ? 33 : 58;
+      return { left: 55, top, bottom: top + 22 };
+    };
+    view.moveVertically = (cursor, down) => {
+      assert.equal(cursor.head, line.from);
+      assert.equal(down, false);
+      return EditorSelection.cursor(0);
+    };
+    const event = new document.defaultView.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true });
+    view.contentDOM.dispatchEvent(event);
+    assert.ok(event.defaultPrevented);
+    assert.equal(view.state.selection.main.head, 2);
+    assert.equal(view.state.selection.main.goalColumn, 0);
+    assert.ok(view.state.doc.toString() === match[0]);
+    return;
+  }
+  t.skip("No long URL in a nested list found");
 });
 
 if (localNotes?.length) test("Chinese punctuation stays with the final character without splitting the native code span", async t => {

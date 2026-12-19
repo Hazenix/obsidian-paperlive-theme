@@ -1,7 +1,7 @@
 {
   "id": "typora-quote-lists",
   "name": "Quoted Markdown Live Preview",
-  "version": "1.12.5",
+  "version": "1.12.6",
   "minAppVersion": "1.5.0",
   "description": "Use Enter for paragraphs and Shift+Enter for line breaks. Preview TeX, quoted headings, code and tables in Live Preview.",
   "author": "Hazenix",

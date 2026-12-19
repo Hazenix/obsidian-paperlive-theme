@@ -1,5 +1,5 @@
 const { editorInfoField, editorLivePreviewField, finishRenderMath, loadMathJax, loadPrism, MarkdownRenderer, Plugin, renderMath } = require("obsidian");
-const { EditorSelection, findClusterBreak, MapMode, Prec, StateEffect, StateField } = require("@codemirror/state");
+const { EditorSelection, EditorState, findClusterBreak, MapMode, Prec, StateEffect, StateField } = require("@codemirror/state");
 const { invertedEffects } = require("@codemirror/commands");
 const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
 
@@ -234,6 +234,21 @@ function selectVertical(view, position, assoc, goal) {
   view.dispatch({ selection: EditorSelection.create([cursor]), scrollIntoView: true, userEvent: "select.keyboard" });
 }
 
+// 方向键有时命中折叠的井号、列表符或其后的空格。等编辑器按实际折行算出
+// 目标行后再校正行首，保留目标列。左右键、鼠标和选区仍能进入 Markdown 标记。
+function landOnText(transaction, field) {
+  const { startState, selection } = transaction;
+  if (!selection || transaction.docChanged || !transaction.isUserEvent("select") || transaction.isUserEvent("select.pointer") ||
+      !startState.selection.main.empty || startState.selection.ranges.length !== 1 ||
+      !selection.main.empty || selection.ranges.length !== 1) return transaction;
+  const cursor = selection.main;
+  const line = startState.doc.lineAt(cursor.head);
+  const start = startState.field(field).index.textStarts[line.number - 1];
+  if (!start || cursor.head >= start) return transaction;
+  const corrected = EditorSelection.cursor(start, 1, cursor.bidiLevel, cursor.goalColumn);
+  return [transaction, { selection: EditorSelection.create([corrected]) }];
+}
+
 function moveToBlockLine(view, line, step, goal, entering, item) {
   const prefix = (entering?.prefix ?? quoteMarker).exec(line.text)?.[0].length ?? 0;
   const start = line.from + prefix + (item?.width ?? 0);
@@ -268,10 +283,23 @@ function moveUpInsideQuote(view, index, line, cursor) {
 
 function moveAcrossBlock(view, index, down) {
   const { doc, selection } = view.state;
-  if (!selection.main.empty || selection.ranges.length !== 1 || view.state.readOnly ||
-      !view.state.facet(EditorView.editable) || view.dom.closest(".cm-table-widget, .cm-embed-block, .callout")) return false;
+  if (!selection.main.empty || selection.ranges.length !== 1) return false;
   const line = doc.lineAt(selection.main.head);
   if (!down && moveUpInsideQuote(view, index, line, selection.main)) return true;
+  // 窄栏中，长网址可能把制表符或圆点单独挤到上一视觉行。若从正文开头
+  // 再次命中该前缀，校正后会停在原处。直接从标记所在行向上寻找落点。
+  if (!down && line.number > 1 && selection.main.head === index.textStarts[line.number - 1]) {
+    const first = view.coordsAtPos(selection.main.head, 1);
+    const marker = view.coordsAtPos(line.from, 1);
+    if (first && marker && first.top >= marker.bottom && marker.bottom > marker.top) {
+      const goal = selection.main.goalColumn ?? first.left - view.contentDOM.getBoundingClientRect().left;
+      const above = view.moveVertically(EditorSelection.cursor(line.from, 1, undefined, goal), false);
+      if (above.head < line.from) {
+        selectVertical(view, above.head, above.assoc, goal);
+        return true;
+      }
+    }
+  }
   const step = down ? 1 : -1;
   const adjacent = blockNeighbor(doc, line.number, step, index.spacing);
   if (!adjacent) return false;
@@ -1566,15 +1594,27 @@ function startsBlock(text) {
 // 标题、列表、引用和相邻正文间的两个空行只产生一次间距。
 // 在一串空行中，右侧块取最后一对，左侧块只在空行数为偶数时取第一对。
 // 中间仍给每个完整空段留一个光标落点，文末的空行也不收起。
-function pairedBlockSpace(lines, index, nextFrom, softReturns) {
+function pairedBlockSpace(lines, index, nextFrom, softReturns, quote, outerLists) {
   const before = lines[index - 1];
+  const line = lines[index];
+  const next = lines[index + 1];
   const after = lines[index + 2];
-  const residualSpaces = lines[index] !== "";
-  if (!residualSpaces) {
+  if (softReturns.has(nextFrom + next.length)) return null;
+  if (quote) {
+    // 只合并同层的两个裸引用符。带空格的「> 」可能是刚回车创建的空段。
+    if (!line.endsWith(">") || line !== next || !before.startsWith(line) || !after.startsWith(line)) return null;
+    const previous = before.slice(line.length);
+    if (previous !== " " && (!previous.trim() || !isBodyLine(previous.trimStart()))) return null;
+    return headingStart.test(after.slice(line.length)) ? "heading" : null;
+  }
+  if (next !== "") return null;
+  if (!line) {
     if (headingStart.test(after)) return "heading";
+    if (outerLists.length && listItem.test(before) && listItem.test(after) &&
+        indentColumns(after) < outerLists.at(-1) + 4) return "list";
     if ((listItem.test(after) || quoteMarker.test(after)) && isBodyLine(before)) return "paragraph";
     if (!startsBlock(before)) return null;
-  } else if (!/^ {1,3}$/.test(lines[index]) || !before || !isBodyLine(before)) {
+  } else if (!/^ {1,3}$/.test(line) || !before || !isBodyLine(before)) {
     // 粘贴的 Markdown 可能在正文间的分隔行残留空格。缩进代码保留原样。
     return null;
   }
@@ -2069,6 +2109,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   const text = doc.toString();
   const lines = text.split("\n");
   const body = new Uint8Array(lines.length);
+  const textStarts = new Uint32Array(lines.length);
   const quotedText = new Uint32Array(lines.length);
   const quotedItems = new Map();
   const linkLines = new Set();
@@ -2190,16 +2231,18 @@ function indexDocument(doc, plugin, notePath, softReturns) {
       // 连续空行里，块间距和段间距共用同一个限制。每两个间距之间必须留一行给光标。
       const canSpace = !soft && index > lastSeparator + 1;
       // 只有原文中的空行可合并。选中任一空行时，showSelection 会展开整个间距。
-      const pair = canSpace && index > 0 && index + 2 < lines.length && !quote && lines[index + 1] === "" &&
-        !softReturns.has(start) && pairedBlockSpace(lines, index, start, softReturns);
+      const pair = canSpace && !inCallout && index > 0 && index + 2 < lines.length &&
+        pairedBlockSpace(lines, index, start, softReturns, quote, outerLists);
       if (pair) {
+        const next = lines[index + 1];
         decorations.push(blankLine.range(from), blankLine.range(start));
-        decorations.push(spaceDecoration(pair, 0, 0).range(from, start));
+        decorations.push(spaceDecoration(pair, depth, lists).range(from, start + next.length));
         spacing.add(index + 1);
         spacing.add(index + 2);
-        body[index + 1] = 1;
+        if (quote) quotedText[index + 1] = next.length;
+        else body[index + 1] = 1;
         index++;
-        start++;
+        start += next.length + 1;
         lastSeparator = index;
         continue;
       }
@@ -2308,10 +2351,16 @@ function indexDocument(doc, plugin, notePath, softReturns) {
       }).range(from));
       const markerFrom = from + quote[0].length + headingOffset;
       decorations.push(headingMarker.range(markerFrom, markerFrom + heading[0].length));
+      textStarts[index] = markerFrom + heading[0].length;
     } else {
       const prefix = headingStart.exec(line);
       if (prefix && prefix[0].length < line.length) {
         decorations.push(headingMarker.range(from, from + prefix[0].length));
+        textStarts[index] = from + prefix[0].length;
+      } else if (item && quotedItems.has(index + 1)) {
+        textStarts[index] = from + quote[0].length + item.width;
+      } else if (marker && !/^(?: *[-*_]){3,} *$/.test(line) && !/^\[.\](?:\s|$)/.test(line.slice(marker[0].length))) {
+        textStarts[index] = from + marker[0].length;
       }
     }
 
@@ -2336,7 +2385,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   }
   return {
     decorations: Decoration.set(decorations, true), boundaries: Decoration.set(boundaries),
-    outer: Decoration.set(outer, true), body, quotedText, quotedItems, linkLines, softReturns, fences, spacing, headers,
+    outer: Decoration.set(outer, true), body, textStarts, quotedText, quotedItems, linkLines, softReturns, fences, spacing, headers,
     notePath, ambiguous: [...ambiguous],
     breakSignature: notePath && ambiguous.size ? layoutFingerprint(text) : null,
   };
@@ -2464,6 +2513,8 @@ module.exports = class QuoteListLivePreview extends Plugin {
     this.registerEditorExtension([
       ViewPlugin.define(view => new WidgetPreview(view, this)),
       field,
+      EditorState.transactionFilter.of(transaction =>
+        verticalMoves.has(transaction.startState) ? landOnText(transaction, field) : transaction),
       invertedEffects.of(transaction => restoreSoftReturns(transaction, field)),
       EditorView.atomicRanges.of(view => view.state.field(field, false)?.index.boundaries ?? Decoration.none),
       Prec.highest(EditorView.domEventHandlers({
@@ -2472,13 +2523,16 @@ module.exports = class QuoteListLivePreview extends Plugin {
               !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
             // 仅标记同一个按键触发的选区变化。补全菜单或文档边缘可能消耗本次按键。
             const start = view.state;
-            verticalMoves.add(start);
-            Promise.resolve().then(() => verticalMoves.delete(start));
             const index = start.field(field, false)?.index;
             if (index && !event.defaultPrevented && event.keyCode !== 229 &&
                 event.target.closest(".cm-content") === view.contentDOM &&
-                !view.dom.ownerDocument.querySelector(".suggestion-container, .cm-tooltip-autocomplete") &&
-                moveAcrossBlock(view, index, event.key === "ArrowDown")) return true;
+                !view.dom.closest(".cm-table-widget, .cm-embed-block, .callout") &&
+                !start.readOnly && start.facet(EditorView.editable) &&
+                !view.dom.ownerDocument.querySelector(".suggestion-container, .cm-tooltip-autocomplete")) {
+              verticalMoves.add(start);
+              Promise.resolve().then(() => verticalMoves.delete(start));
+              if (moveAcrossBlock(view, index, event.key === "ArrowDown")) return true;
+            }
           }
           return handleReturn(event, view, field);
         },

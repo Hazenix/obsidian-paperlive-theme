@@ -16,6 +16,7 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 引用的列表中按 Enter | 在同一层继续编号或添加圆点。空条目会退一层，最外层退出列表并保留引用 |
 | 引用的列表中按 Shift+Enter | 同一项内换行，和该项正文对齐。续行开头按退格可合并到上一行 |
 | 在长引用中按 ↑ / ↓ | 按屏幕上的行逐行移动。回到行首时，光标落在引用符、圆点或编号之后 |
+| 按 ↑ / ↓ 经过标题和列表 | 光标在行首落到第一个文字前，跳过井号、圆点和编号。按 ← 可以回到标记里编辑 |
 | 普通引用的下一行开头按退格 | 合并两行，同时移除多余的引用标记 |
 | 按上下键经过 Markdown 链接 | 保持网址和文件路径收起，避免临时折行。标题、引用和含行内代码的段落也适用。点击链接文字或用左右键进入编辑 |
 | 点击 `\(…\)` 或 `\[…\]` 公式 | 编辑该处 TeX，移开光标后恢复排版 |
@@ -47,6 +48,8 @@ Pressing Enter at the start of a line keeps the preceding line break. Backspace 
 
 In wrapped quotes, ↑ and ↓ follow each visual line. At the left edge the caret stays after the quote or list marker. New blank lines in a quote align with the text above.
 
+When you move vertically into a heading or list, the caret stays in the text and keeps the original target column for the next move. Use the left arrow to edit the Markdown prefix. Task checkboxes and callouts keep their native behavior.
+
 Moving up or down across a Markdown link keeps its destination folded, including in headings, quotes and paragraphs with inline code. Click the label or move horizontally to edit the link. Link examples inside code stay visible.
 
 When the backticks are hidden, Chinese punctuation following inline code stays with the last character. Long code spans can still wrap.
@@ -68,6 +71,8 @@ Two consecutive Shift+Enter presses keep the middle line editable, including aft
 One or two blank lines between a heading and ordinary text form one heading gap. The same rule applies where a list or blockquote meets a paragraph. Explicit soft breaks keep their own caret stops. A horizontal rule keeps its editable line, with its height accounted for in the surrounding space.
 
 井号标题与正文之间的一行或两行空白显示为同一段标题间距。列表、引用与正文之间也按段落留白。用左右键移入间距可以编辑原来的空行。分隔线本身占用的行高计入上下留白。
+
+同一列表中两个条目之间的连续两行空白按一处条目间距显示。引用正文与下方标题之间连续两行只有引用符时，也只留一处标题间距。按 Shift+Enter 添加的换行仍可单独编辑。
 
 在标题下一段的开头按 Shift+Enter，光标只向下移动一行，标题间距保持不变。按 Enter 则另起一段。按退格可以回到原来的位置。
 
