@@ -1,3 +1,45 @@
+/* HyperMD 有时把两处中文粗体之间的普通正文也加粗。保持两段本身的标记可编辑。 */
+.markdown-source-view.mod-cm6.is-live-preview .cm-line :is(.cm-strong .paperlive-between-strong, .paperlive-between-strong .cm-strong, .cm-strong.paperlive-between-strong) {
+  font-weight: var(--font-normal, 400);
+  letter-spacing: var(--paperlive-body-tracking, normal);
+  word-spacing: var(--paperlive-word-spacing, normal);
+}
+
+/* 目录在两种视图里共享一套字号、层级缩进和行距。长标题的续行对齐首字。 */
+:is(.markdown-source-view.mod-cm6.is-live-preview, .markdown-rendered) .paperlive-toc {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding-block: 20px;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+
+:is(.markdown-source-view.mod-cm6.is-live-preview, .markdown-rendered) .paperlive-toc a {
+  margin-inline-start: min(calc(var(--paperlive-toc-level) * 2em), 45%);
+  color: var(--paperlive-link, var(--link-color));
+  text-decoration: none;
+  cursor: pointer;
+}
+
+:is(.markdown-source-view.mod-cm6.is-live-preview, .markdown-rendered) .paperlive-toc a[data-level="1"] {
+  font-weight: 700;
+}
+
+:is(.markdown-source-view.mod-cm6.is-live-preview, .markdown-rendered) .paperlive-toc a:is(:hover, :focus-visible) {
+  text-decoration: underline;
+}
+
+@media (max-width: 48em) {
+  :is(.markdown-source-view.mod-cm6.is-live-preview, .markdown-rendered) .paperlive-toc a:not([data-level="1"]) {
+    margin-inline-start: min(calc(0.5em + var(--paperlive-toc-level) * 1.5em), 45%);
+  }
+}
+
 /* The editor leaves list markers inside blockquotes as plain text. Display a bullet in Live Preview only. */
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote .typora-quote-list-marker {
   position: relative;

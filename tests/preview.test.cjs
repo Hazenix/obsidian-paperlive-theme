@@ -52,6 +52,80 @@ function widgets(state, type = "math") {
 
 // 只读本机已有笔记。在内存中移动光标，不把正文、路径或附件写入测试结果。
 const localNotes = process.env.PAPERLIVE_NOTES?.split(require("node:path").delimiter).filter(Boolean);
+if (localNotes?.length) test("existing TOCs match body headings and jump by source line in both views", async t => {
+  let checked = 0, total = 0;
+  for (const path of localNotes) {
+    const source = readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+    const marker = /^ {0,3}\[toc\][ \t]*$/im.exec(source);
+    if (!marker) continue;
+    const tokens = markdown.parse(source, {});
+    const headings = [];
+    for (const [i, token] of tokens.entries()) {
+      if (token.type !== "heading_open" || token.level || !token.markup.startsWith("#")) continue;
+      const label = tokens[i + 1].children.map(part => part.content).join("").replace(/==/g, "").trim();
+      headings.push({ line: token.map[0], label, level: token.tag[1] });
+    }
+    if (!headings.length) continue;
+    checked++;
+    total += headings.length;
+    await t.test("document " + checked, async t => {
+      const { undo } = require("@codemirror/commands");
+      const view = mountEditor(t, source);
+      const selector = ".paperlive-toc a";
+      const check = root => {
+        const links = root.querySelectorAll(selector);
+        assert.equal(links.length, headings.length);
+        for (const [i, link] of links.entries()) {
+          assert.equal(link.dataset.level, headings[i].level);
+          assert.ok(link.textContent === headings[i].label);
+        }
+      };
+      check(view.contentDOM);
+      for (const [i, heading] of headings.entries()) {
+        view.contentDOM.querySelectorAll(selector)[i].click();
+        const line = view.state.doc.lineAt(view.state.selection.main.head);
+        assert.equal(line.number, heading.line + 1);
+        if (/^#+ \*\*[^*]+\*\*$/.test(line.text)) {
+          const node = view.domAtPos(line.from).node;
+          const row = (node.nodeType === 3 ? node.parentElement : node).closest(".cm-line");
+          assert.ok(row && !row.textContent.includes("**"));
+        }
+        view.dispatch({ selection: { anchor: marker.index } });
+      }
+      assert.ok(view.state.doc.toString() === source);
+      view.contentDOM.querySelector(".paperlive-toc").click();
+      assert.ok(!view.contentDOM.querySelector(selector));
+      view.dispatch({ selection: { anchor: marker.index } });
+      const line = view.state.doc.line(headings[0].line + 1);
+      view.dispatch({ changes: { from: line.from, to: line.to } });
+      assert.equal(view.contentDOM.querySelectorAll(selector).length, headings.length - 1);
+      assert.ok(undo(view));
+      check(view.contentDOM);
+      assert.ok(view.state.doc.toString() === source);
+
+      const root = document.createElement("div");
+      root.innerHTML = markdown.render(marker[0]);
+      const target = [];
+      const file = { path };
+      const leaf = { view: { file, containerEl: root, setEphemeralState: state => target.push(state.line) } };
+      const instance = new pluginModule.exports();
+      instance.app = {
+        vault: { getFileByPath: name => name === path && file, cachedRead: async note => note === file && source },
+        workspace: { getLeavesOfType: () => [leaf] },
+      };
+      await instance.onload();
+      const context = { sourcePath: path, getSectionInfo: () => ({ text: marker[0], lineStart: 0, lineEnd: 0 }) };
+      await instance.process(root, context);
+      await instance.process(root, context);
+      check(root);
+      for (const link of root.querySelectorAll(selector)) link.click();
+      assert.deepEqual(target, headings.map(heading => heading.line));
+    });
+  }
+  if (!checked) return t.skip("No TOC in the selected notes");
+  t.diagnostic(checked + " notes, " + total + " headings");
+});
+
 if (localNotes?.length) test("existing notes keep a caret stop between separators", t => {
   let separators = 0;
   for (const path of localNotes) {
@@ -2157,6 +2231,49 @@ if (localNotes?.length) test("vertical navigation leaves images and literal brac
   });
 });
 
+if (localNotes?.length) test("Chinese punctuation ends a bold label before plain text and another bold phrase", async t => {
+  const { deleteCharBackward, undo, redo } = require("@codemirror/commands");
+  let checked = 0;
+  for (const path of localNotes) {
+    for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+      const match = /^> - \*\*([^*]+：)\*\*(\p{Script=Han}[^*]+)\*\*([^*]+)\*\*[^*]*$/du.exec(line);
+      if (!match) continue;
+      const view = mountEditor(t, line);
+      const verify = async (source, expected) => {
+        const root = document.createElement("div");
+        root.innerHTML = markdown.render(source);
+        const context = { getSectionInfo: () => ({ text: source, lineStart: 0, lineEnd: source.split("\n").length - 1 }) };
+        await plugin.process(root, context);
+        await plugin.process(root, context);
+        assert.ok(!root.textContent.includes("**"));
+        const bold = root.querySelectorAll("strong");
+        assert.equal(bold.length, expected.length);
+        assert.ok(expected.every((text, i) => text === bold[i].textContent));
+      };
+      await verify(line, [match[1], match[3]]);
+      assert.ok(view.contentDOM.querySelector(".paperlive-between-strong")?.textContent === match[2]);
+      assert.ok(!view.contentDOM.textContent.includes("**"));
+      for (const group of [1, 2, 3]) {
+        if (match[group].length < 2) continue;
+        const anchor = match.indices[group][0] + 1;
+        for (const shiftKey of [false, true]) {
+          view.dispatch({ selection: { anchor } });
+          assert.ok(pressReturn(view, { shiftKey }));
+          const expected = [match[1], match[3]];
+          if (group !== 2) expected.splice(group === 1 ? 0 : 1, 1, match[group][0], match[group].slice(1));
+          await verify(view.state.doc.toString(), expected);
+          assert.ok(undo(view) && redo(view) && deleteCharBackward(view));
+          assert.ok(view.state.doc.toString() === line);
+          assert.equal(view.state.selection.main.head, anchor);
+          checked++;
+        }
+      }
+    }
+  }
+  if (!checked) return t.skip("No Chinese bold labels with adjoining text");
+  t.diagnostic(checked + " label, text and phrase splits");
+});
+
 if (localNotes?.length) test("formatted text in existing notes splits and rejoins at the same caret", async t => {
   const { cursorCharBackward, cursorCharForward, deleteCharBackward, redo, undo } = require("@codemirror/commands");
   const samples = new Map();
@@ -2227,6 +2344,8 @@ if (localNotes?.length) test("existing nested formatting survives breaks without
   const patterns = [
     ["underline with bold", /<u>[^<>*]*\*\*(\p{L}{2,})\*\*[^<>]*<\/u>/du, "**</u>", "<u>**"],
     ["bold with code", /\*\*[^*\x60]*\x60(\w{2,})\x60[^*]*\*\*/d, "\x60**", "**\x60"],
+    ["italic with deletion", /(?<!\*)\*[^*\n]*<del>(\p{L}{2,})<\/del>[^*\n]*\*(?!\*)/du, "</del>*", "*<del>"],
+    ["highlight with bold", /==\*\*(\p{L}{2,})[^*]*\*\*[^=]*==/du, "**==", "==**"],
     ["identifier", /\w+_([a-z]{2,})_\w+/di, "", ""],
     ["URL", /\[[^\]]+\]\(https?:\/\/[^\s)]*_([a-z]{2,})_[^\s)]*\)/di, "", ""],
   ];

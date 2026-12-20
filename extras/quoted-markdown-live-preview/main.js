@@ -1488,9 +1488,78 @@ function preserveReadingSpaces(element) {
   }
 }
 
+// 中文标点两侧常不留空格。Typora 把冒号、右括号等后的 ** 当作结束标记，
+// CommonMark 则可能把下一段正文嵌进粗体。只接管独立成对、内部没有其他语法的标记。
+function cjkStrongPairs(text) {
+  if (!text.includes("**") || !/\p{Script=Han}/u.test(text)) return [];
+  const hide = raw => "\0".repeat(raw.length);
+  const plain = text.replace(inlineImages, hide).replace(linkLiterals, hide).replace(inlineLink, hide);
+  const pairs = [];
+  let ambiguous = false;
+  for (const match of plain.matchAll(/(?<![\\*])\*\*(?![\s*])([^*\0\r\n]*?[^\s*\0])\*\*(?!\*)/gu)) {
+    const from = match.index, to = from + match[0].length;
+    if (/[<\\\[\]]/.test(match[1])) continue;
+    const before = plain[from - 1] ?? "", after = plain[to] ?? "";
+    const repair = /[\p{L}\p{N}]/u.test(after) && /[：，、。！？；”’（）「」『』】》)!.?]/.test(match[1].at(-1)) ||
+      /[\p{L}\p{N}]/u.test(before) && /[“‘（）」』「『【《(]/.test(match[1][0]);
+    if (repair) ambiguous = true;
+    pairs.push({ from, to, repair });
+  }
+  return ambiguous ? pairs : [];
+}
+
+// 只修正和源文完全对应的文本节点。保留链接、公式、代码以及其他插件创建的控件。
+function repairReadingStrong(element, source) {
+  const spans = new Set();
+  for (const line of source.split(/\r?\n/)) {
+    for (const pair of cjkStrongPairs(line)) {
+      spans.add(line.slice(pair.from, pair.to));
+    }
+  }
+  if (!spans.size) return;
+  const excluded = "code, pre, a, script, style, textarea, .callout, .cm-editor, .math, mjx-container, .paperlive-math";
+  const doc = element.ownerDocument;
+  // 软换行可能渲染为换行符或 br，编辑器写入的引用符和列表缩进只存在于原文。
+  const joined = source.replace(/\r?\n(?:[ \t]*>)*[ \t]*/g, "");
+  for (const inner of element.querySelectorAll("strong")) {
+    const outer = inner.parentElement;
+    const left = inner.previousSibling, right = inner.nextSibling;
+    if (!outer || inner.closest(excluded) || inner.querySelector(":not(br)") ||
+        left?.nodeType !== 3 || right?.nodeType !== 3) continue;
+    const nested = outer.matches("strong") && outer.childNodes.length === 3;
+    const first = nested ? left.data : /\*\*([^*\n]+)$/.exec(left.data)?.[1];
+    const last = nested ? right.data : /^([^*\n]+)\*\*/.exec(right.data)?.[1];
+    if (!first || !last || !spans.has("**" + first + "**")) continue;
+    const original = "**" + first + "**" + inner.textContent.replace(/\r?\n/g, "") + "**" + last + "**";
+    if (!joined.includes(original)) continue;
+    const start = doc.createElement("strong"), end = doc.createElement("strong");
+    start.textContent = first;
+    end.textContent = last;
+    if (!nested) {
+      left.deleteData(left.length - first.length - 2, first.length + 2);
+      right.deleteData(0, last.length + 2);
+    }
+    (nested ? outer : inner).replaceWith(start, ...inner.childNodes, end);
+  }
+  const walker = doc.createTreeWalker(element, 4);
+  const replacements = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.data.includes("**") || node.parentElement.closest(excluded)) continue;
+    for (const pair of cjkStrongPairs(node.data)) {
+      if (spans.has(node.data.slice(pair.from, pair.to))) replacements.push({ node, ...pair });
+    }
+  }
+  for (const { node, from, to } of replacements.reverse()) {
+    const bold = doc.createElement("strong");
+    bold.textContent = node.data.slice(from + 2, to - 2);
+    node.splitText(to);
+    node.splitText(from).replaceWith(bold);
+  }
+}
+
 // 部分版本返回整篇文档，部分渲染器只传当前段。必须按段定位，避免把后面的 f(x) 当作前一段的 x。
 const readingSources = new WeakMap();
-function renderReadingMath(element, context) {
+function renderReadingSection(element, context) {
   for (const table of element.querySelectorAll("table:not(.typora-quote-table *, .cm-table-widget *, .callout *)")) {
     if (table.closest(".markdown-reading-view")) sizeTableColumns(table);
   }
@@ -1499,7 +1568,9 @@ function renderReadingMath(element, context) {
     const standalone = [...image.parentElement.childNodes].every(node => node === image || !node.textContent.trim());
     image.classList.toggle("paperlive-standalone-image", standalone && !image.matches(".link-favicon"));
   }
-  if (!/[([]/.test(element.textContent) && !element.querySelector(".math-block")) return;
+  const checkStrong = element.textContent.includes("**") || element.querySelector("strong > strong");
+  const checkMath = /[([]/.test(element.textContent) || element.querySelector(".math-block");
+  if (!checkMath && !checkStrong) return;
   const section = context.getSectionInfo(element);
   if (!section) return;
   const { text, lineStart, lineEnd } = section;
@@ -1512,6 +1583,8 @@ function renderReadingMath(element, context) {
   }
   const whole = cached.lines.length > lineEnd - lineStart + 1;
   const source = whole ? cached.lines.slice(lineStart, lineEnd + 1).join("\n") : text;
+  if (checkStrong) repairReadingStrong(element, source);
+  if (!checkMath) return;
   const blocks = [];
   for (let index = whole ? lineStart : 0; index <= (whole ? lineEnd : cached.lines.length - 1); index++) {
     const block = cached.blocks.get(index);
@@ -1748,6 +1821,129 @@ class WidgetPreview {
 }
 
 const headingStart = /^ {0,3}#{1,6}[ \t]+/;
+const contentsMarker = /^ {0,3}\[toc\][ \t]*$/i;
+const contentsJump = StateEffect.define();
+
+// 仅在有独立 [toc] 的笔记里收集正文标题。引用内的标题属于引文，
+// 围栏里的井号、YAML 和公式都不能进入目录。行号用于区分重名标题。
+function noteContents(lines, sections = codeSections(lines), blocks = indexBlocks(lines, sections)) {
+  const headings = [], markers = [];
+  for (let i = 0; i < lines.length; i++) {
+    const skip = sections.get(i) ?? blocks.get(i);
+    if (skip) {
+      i = skip.lastIndex;
+      continue;
+    }
+    const line = lines[i];
+    if (contentsMarker.test(line)) {
+      markers.push(i);
+      continue;
+    }
+    const match = /^ {0,3}(#{1,6})[ \t]+(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    const title = match[2].replace(/[ \t]+#+$/, "").trim();
+    if (title) headings.push({ line: i, level: match[1].length, title });
+  }
+  return { headings, markers };
+}
+
+// 目录只展示标题文字。标题本身的链接不能替代到标题所在行的跳转，也不加载外部资源。
+function appendContentsTitle(link, title) {
+  const label = title.replace(inlineLink, "$1")
+    .replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, "$1")
+    .replace(/(\*\*|~~)(\S(?:.*?\S)?)\1/g, "$2");
+  let offset = 0;
+  for (const match of label.matchAll(/(==|\x60+)(.+?)\1/g)) {
+    const span = link.ownerDocument.createElement(match[1] === "==" ? "mark" : "code");
+    span.textContent = match[2];
+    link.append(label.slice(offset, match.index), span);
+    offset = match.index + match[0].length;
+  }
+  link.append(label.slice(offset));
+}
+
+function contentsNav(doc, headings, jump) {
+  const nav = doc.createElement("nav");
+  nav.className = "paperlive-toc";
+  nav.setAttribute("aria-label", "目录");
+  for (const heading of headings) {
+    const link = doc.createElement("a");
+    appendContentsTitle(link, heading.title);
+    link.setAttribute("href", "#" + encodeURIComponent(link.textContent));
+    link.dataset.level = heading.level;
+    link.style.setProperty("--paperlive-toc-level", heading.level - 1);
+    link.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+      jump(heading, link.textContent);
+    });
+    nav.append(link);
+  }
+  return nav;
+}
+
+class ContentsWidget extends WidgetType {
+  constructor(line, headings) {
+    super();
+    this.line = line;
+    this.headings = headings;
+  }
+
+  eq(other) {
+    return this.line === other.line && this.headings.length === other.headings.length &&
+      this.headings.every((heading, i) => heading.line === other.headings[i].line &&
+        heading.level === other.headings[i].level && heading.title === other.headings[i].title);
+  }
+
+  toDOM(view) {
+    const nav = contentsNav(view.dom.ownerDocument, this.headings, heading => {
+      const line = view.state.doc.line(heading.line + 1);
+      const anchor = line.from + (headingStart.exec(line.text)?.[0].length ?? 0);
+      view.focus();
+      view.dispatch({
+        selection: { anchor },
+        effects: [contentsJump.of(anchor), EditorView.scrollIntoView(anchor, { y: "start" })],
+      });
+    });
+    nav.addEventListener("mousedown", event => event.preventDefault());
+    nav.addEventListener("click", event => {
+      if (event.target !== nav) return;
+      const line = view.state.doc.line(this.line + 1);
+      view.dispatch({ selection: { anchor: line.from + line.text.indexOf("[") + 1 }, scrollIntoView: true });
+      view.focus();
+    });
+    return nav;
+  }
+}
+
+async function renderReadingContents(element, context, plugin) {
+  const paragraph = element.matches("p") ? element : element.querySelector(":scope > p:only-child");
+  if (!paragraph || paragraph.childElementCount || !contentsMarker.test(paragraph.textContent) ||
+      paragraph.closest("blockquote, li, .callout, .cm-editor, table, pre")) return;
+  const section = context.getSectionInfo(element);
+  if (!section || !section.text.split(/\r?\n/).some(line => contentsMarker.test(line))) return;
+  let source = section.text;
+  const { app } = plugin;
+  // 某些阅读分块只给当前段的原文。目录需要同一篇笔记的其余标题。
+  if (section.text.trim().toLowerCase() === "[toc]" && context.sourcePath) {
+    const file = app?.vault?.getFileByPath?.(context.sourcePath);
+    if (file) source = await app.vault.cachedRead(file);
+  }
+  const { markers, headings } = noteContents(source.split(/\r?\n/));
+  if (!markers.length || !headings.length || paragraph.childElementCount ||
+      !contentsMarker.test(paragraph.textContent)) return;
+  const nav = contentsNav(element.ownerDocument, headings, (heading, label) => {
+    // 阅读视图按需加载远处的段落，直接查 DOM 找不到屏幕外的标题。
+    const leaf = app?.workspace?.getLeavesOfType("markdown").find(item => item.view.containerEl.contains(nav));
+    if (leaf?.view.file?.path === context.sourcePath && leaf?.view.setEphemeralState) {
+      leaf.view.setEphemeralState({ line: heading.line });
+    } else {
+      void app?.workspace?.openLinkText("#" + label, context.sourcePath);
+    }
+  });
+  paragraph.replaceWith(nav);
+}
+
 const blankLine = Decoration.line({ class: "paperlive-gap" });
 const paragraphBoundary = Decoration.mark({});
 const softReturn = StateEffect.define({
@@ -2123,6 +2319,7 @@ class SoftReturnCache {
 }
 
 const leadingUnderline = /^<u>[^<>]+<\/u>/i;
+const leadingInlineTag = /^<(u|s|del|em)>[^<>]+<\/\1>/i;
 
 // 下划线在每个新段内独立闭合。左右键及退格一起跨过一对相邻的结束和起始标签。
 function textBoundary(before, after, from, to) {
@@ -2158,7 +2355,7 @@ function isBodyLine(line, allowIndent = false) {
   // 只在判断语法时跳过顶层缩进，保留原文。标签属性、列表续行和缩进代码仍交给宿主。
   if (allowIndent && /^[ \u00a0]{1,3}(?=\S)(?![\w:-]+\s*=\s*["'{])/.test(line)) line = line.trimStart();
   if (/^(?:\s|>|#{1,6}(?:\s|$)|[-+*](?:\s|$)|\d+[.)](?:\s|$)|\$\$|\\\[|\\\]|!\[|\[.+?\]:)/.test(line)) return false;
-  if (line.startsWith("<") && !leadingUnderline.test(line)) return false;
+  if (line.startsWith("<") && !leadingInlineTag.test(line)) return false;
   if (line.includes("|")) {
     // 模型特殊标记和单独一行的转义公式中也有竖线。这里只判定段落，不改变转义含义。
     if (/^\\\\\(.+\\\\\)\s*$/.test(line)) return true;
@@ -2200,7 +2397,7 @@ function nextQuotedMarker(item) {
 // 普通分段会中断 Markdown 强调，代码里的单换行也会被解析为空格。
 // 只在按键所在行检查完整的标记对。双链、链接目标和公式不参与强调配对。
 function splitFormatting(text, from, to) {
-  if (!/[*_\x60]|<u>/i.test(text)) return null;
+  if (!/[*_\x60]|==|~~|<(?:u|del|s|em)>/i.test(text)) return null;
   let code = "", protectedRange = false;
   const mask = (raw, at) => {
     if (from < at + raw.length && to > at) protectedRange = true;
@@ -2217,8 +2414,9 @@ function splitFormatting(text, from, to) {
   }).replace(inlineLink, (raw, label, at) => mask(raw, at));
   if (protectedRange) return null;
   const stack = [], pairs = [];
-  const emphasis = !/[\s\\*_]/.test(visible[from - 1]) && !/[\s*_]/.test(visible[to]);
-  for (const match of visible.matchAll(/(?<![\\*])\*+|(?<![\\_])_+|(?<!\\)<\/?u>/gi)) {
+  const strong = cjkStrongPairs(text);
+  const emphasis = !/[\s\\*_~=]/.test(visible[from - 1]) && !/[\s*_~=]/.test(visible[to]);
+  for (const match of visible.matchAll(/(?<![\\*])\*+|(?<![\\_])_+|(?<![\\=])==(?!=)|(?<![\\~])~~(?!~)|(?<!\\)<\/?(?:u|del|s|em)>/gi)) {
     const marker = match[0], at = match.index;
     const tag = marker.startsWith("<");
     let canOpen = tag && marker[1] !== "/", canClose = tag && marker[1] === "/";
@@ -2232,10 +2430,23 @@ function splitFormatting(text, from, to) {
       const right = !prevSpace && (!prevPunct || nextSpace || nextPunct);
       canOpen = left && (marker[0] !== "_" || !right || prevPunct);
       canClose = right && (marker[0] !== "_" || !left || nextPunct);
+      // Obsidian 和 Typora 都接受紧跟中文的 ==**。这里的星号是高亮内的粗体，
+      // 不能按普通标点判定高亮已经结束。
+      if (marker === "==") {
+        if (visible.startsWith("**", at + 2)) canOpen = true;
+        if (at >= 2 && visible.slice(at - 2, at) === "**") canClose = true;
+      }
+      if (marker === "**" && strong.length) {
+        const pair = strong.find(range => range.from === at || range.to === at + 2);
+        if (pair) {
+          canOpen = pair.from === at;
+          canClose = !canOpen;
+        }
+      }
     }
     // 文件名通配符等未配对的星号属于文字，不能挡住外层斜体的结束标记。
-    const matchAt = canClose ? stack.findLastIndex(entry =>
-      tag ? entry.marker.startsWith("<") : entry.marker === marker) : -1;
+    const opening = tag ? marker.replace("/", "").toLowerCase() : marker;
+    const matchAt = canClose ? stack.findLastIndex(entry => entry.marker.toLowerCase() === opening) : -1;
     if (matchAt >= 0) {
       const open = stack[matchAt];
       stack.length = matchAt;
@@ -2249,7 +2460,7 @@ function splitFormatting(text, from, to) {
   const open = pairs.reverse().map(pair => pair.open).join("") + code;
   // 同一标记嵌套时，四个连续星号可能变成分隔线或纯文本。只记录换行和列表前缀，
   // 仍允许一次退格回到原文，不替用户改写已存在的强调标记。
-  if (/\*{4}|_{4}/.test(open)) return { close: "", open: "" };
+  if (/\*{4}|_{4}|={4}|~{4}/.test(open)) return { close: "", open: "" };
   return { close, open };
 }
 
@@ -2301,11 +2512,13 @@ function handleReturn(event, view, field) {
   } else {
     const content = line.text.slice(start - line.from);
     const format = splitFormatting(content, from - start, to - start);
-    if (format) {
+    // 拆开引用条目的普通正文时，也要能一次退回自动生成的圆点或编号。
+    if (format || (item && from > start && to < line.to)) {
       const gap = insert.length;
-      insert = format.close + insert + format.open;
+      const { close = "", open = "" } = format ?? {};
+      insert = close + insert + open;
       effects.push(formatSplit.of({
-        from, to: from + insert.length, close: format.close.length, open: format.open.length, gaps: [gap],
+        from, to: from + insert.length, close: close.length, open: open.length, gaps: [gap],
       }));
     }
   }
@@ -2463,7 +2676,8 @@ function decorateQuote(decorations, from, prefix, depth, item, repair, lists) {
   decorations.push(nestedQuotePrefix.range(from, start));
   if (item) {
     const padding = item.empty ? emptyPadding : listPadding;
-    classes.push("paperlive-quote-item", "paperlive-quote-level-" + Math.min(item.level, 3));
+    // 引用不重置圆点形状的层级。缩进已另计外层列表，不能再加一次。
+    classes.push("paperlive-quote-item", "paperlive-quote-level-" + Math.min(lists + item.level, 3));
     styles.push("--paperlive-list-depth:" + item.level);
     if (item.marker) {
       // HyperMD 会把引用缩进和列表标记切成多个 span。只有标记本身参与绘制，否则会出现两个圆点。
@@ -2593,6 +2807,15 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
   }
   const edges = { frontmatterEnd: sections.get(0)?.lastIndex, codeEdges, indentedEdges, embedEdges };
   const blocks = indexBlocks(lines, sections);
+  if (/^ {0,3}\[toc\][ \t]*$/im.test(text)) {
+    const { headings, markers } = noteContents(lines, sections, blocks);
+    if (headings.length) for (const number of markers) {
+      const line = doc.line(number + 1);
+      decorations.push(Decoration.replace({
+        block: true, reveal: "contents", widget: new ContentsWidget(number, headings),
+      }).range(line.from, line.to));
+    }
+  }
   const formulas = findMath(text, sections);
   let formulaIndex = 0;
   let calloutDepth = 0;
@@ -2865,6 +3088,19 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
       }
       if (repairQuote) restoreQuoteFormatting(decorations, outer, from + quote[0].length, content);
     }
+    if (!inCallout && !repairQuote && withinList && line.includes("**") &&
+        (body[index] || quotedText[index] || quotedItems.has(index + 1) || marker)) {
+      const pairs = cjkStrongPairs(line);
+      for (const [i, pair] of pairs.entries()) {
+        const left = from + pair.from, right = from + pair.to;
+        decorations.push(headingMarker.range(left, left + 2), headingMarker.range(right - 2, right));
+        decorations.push(Decoration.mark({ class: "cm-strong paperlive-strong" }).range(left + 2, right - 2));
+        const next = pairs[i + 1];
+        if (pair.repair && next && next.from > pair.to) {
+          decorations.push(Decoration.mark({ class: "paperlive-between-strong" }).range(right, from + next.from));
+        }
+      }
+    }
     while (formulaIndex < formulas.length && formulas[formulaIndex].from < start) {
       const formula = formulas[formulaIndex++];
       if (formula.from < from) continue;
@@ -2915,6 +3151,20 @@ function linkAtCaret(state, index) {
   return [];
 }
 
+// 点击目录只是在导航。标题首字前的光标会让宿主展开整行的粗体或链接，
+// 本次跳转保持其收起，下一次点击、移动或输入照常交给编辑器。
+function headingAtJump(state, index, anchor) {
+  const line = state.doc.lineAt(anchor);
+  const title = state.sliceDoc(anchor, line.to).trimEnd();
+  const pair = /^(\*\*|==|~~|\x60+)(?=\S).+\1$/.exec(title);
+  if (!pair) return linkAtCaret(state, index);
+  const length = pair[1].length;
+  return [
+    linkSyntax.range(anchor, anchor + length),
+    linkSyntax.range(anchor + title.length - length, anchor + title.length),
+  ];
+}
+
 const quotedMathEnd = Decoration.line({ class: "paperlive-quoted-math-end" });
 
 function showSelection(index, selection, add) {
@@ -2949,6 +3199,8 @@ function showSelection(index, selection, add) {
         return !selection.ranges.some(range => range.empty && range.head >= from && range.head <= to);
       }
       return !selection.ranges.some(range => {
+        // 打开笔记时默认光标在第一个字符之前，此时应当直接看到目录。
+        if (reveal === "contents") return range.from < to && range.to > from;
         if (decoration.spec.block || reveal === "ordinal") return range.from <= to && range.to >= from;
         if (reveal === "marker") return range.from < to && range.to >= from;
         return range.from < to && range.to > from;
@@ -2999,6 +3251,8 @@ module.exports = class QuoteListLivePreview extends Plugin {
           return next;
         }
         if (!value || (!transaction.selection && !focus)) return value;
+        const jump = transaction.effects.find(effect => effect.is(contentsJump));
+        if (jump) return previewState(value.index, state.selection, focused, headingAtJump(state, value.index, jump.value));
         const moving = transaction.selection && verticalMoves.has(transaction.startState);
         return previewState(value.index, state.selection, focused, moving ? linkAtCaret(state, value.index) : []);
       },
@@ -3040,7 +3294,8 @@ module.exports = class QuoteListLivePreview extends Plugin {
         state.field(field, false) ? editorFocus.of(focused) : null) ?? [],
     ]);
     this.registerMarkdownPostProcessor(async (element, context) => {
-      await renderReadingMath(element, context);
+      if (/\[toc\]/i.test(element.textContent)) await renderReadingContents(element, context, this);
+      await renderReadingSection(element, context);
       preserveReadingSpaces(element);
       markPythonTokens(element);
     });

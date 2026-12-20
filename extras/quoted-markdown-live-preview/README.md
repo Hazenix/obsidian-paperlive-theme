@@ -8,12 +8,14 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 
 | 操作 | 结果 |
 | --- | --- |
+| 在正文单独一行写 `[toc]` | 实时阅览和阅读视图显示可点击的多级目录。点击标题跳转，点击实时阅览目录右边的空白处可编辑标记 |
+| 中文标点后紧跟粗体结束符和正文 | 粗体在标点处结束。后面又有粗体时，两者之间的正文保持常规字重 |
 | 正文中按 Enter | 另起一段，写入两个换行符，上下键直接跨过段间留白 |
 | 已有换行的行首按 Enter | 保留原来的换行。按 ↑ 回到原来的行首，按一次退格可撤掉新分段 |
 | 两行正文之间没有空行，在上一行末尾按 Enter | 光标停在新建的空段。再按 ↓ 到原来的下一行，按退格只撤掉新分段 |
 | 在正文的空格前按 Enter | 保留空格，即使下一段从数字或括号开始，也能按一次退格合并。若后半句变成列表，刚插入的分段也能一次退回 |
 | 正文中按 Shift+Enter | 在段内换行，写入一个换行符，保持正常行高 |
-| 在同一行的粗体、斜体、下划线或行内代码中间按 Enter 或 Shift+Enter | 两侧分别保留格式。连续换行时，起始标记跟随后面的文字，空行里不留下单独的星号或反引号 |
+| 在同一行的粗体、斜体、下划线、高亮、删除线或行内代码中间按 Enter 或 Shift+Enter | 两侧分别保留格式。连续换行时，起始标记跟随后面的文字，空行里不留下单独的星号或反引号 |
 | 在新段开头按退格 | 一次合并刚拆开的文字和自动补上的标记。改动分隔处的标记或重开笔记后，按普通 Markdown 编辑 |
 | 打开两段正文之间有两个空行的笔记 | 显示一份段间距，方向键一次跨过。按退格合并段落时会删除整个分隔。主动用 Shift+Enter 插入的换行仍可停留 |
 | 引用的正文中按 Enter | 在同层引用内另起一段，分隔行保留对应数量的 `>` |
@@ -77,6 +79,10 @@ In a quoted list, Enter creates a sibling item and Shift+Enter continues the sam
 Use ↑ or ↓ to enter a standalone equation or quoted code block. The caret skips the opening and closing markers and follows wrapped lines. Click a character in quoted code to edit at that position.
 
 Inline equations wrap with their caret positions. An equation wider than the text column scrolls horizontally on its own. Widening the pane restores the normal inline layout.
+
+目录收录正文中以 `#` 到 `######` 开头的标题。引用、代码围栏、属性区和公式中的标题不会混入目录。即使两个标题同名，点击目录也会按各自的行号跳转。改动标题后实时阅览会更新目录，原文件只保留 `[toc]` 标记。
+
+Place `[toc]` on its own line to display a table of contents in both views. Links target the corresponding heading line, including repeated titles. Click the space beside an entry in Live Preview to edit the marker.
 
 正文换行只在实时阅览中生效。空引用行上的 Enter、输入法选字、引用外的列表、提示块、代码块和普通表格沿用 Obsidian 的按键行为。
 
