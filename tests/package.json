@@ -9,6 +9,7 @@
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.3",
     "jsdom": "31.3.0",
-    "markdown-it": "15.1.0"
+    "markdown-it": "15.1.0",
+    "prismjs": "1.30.0"
   }
 }

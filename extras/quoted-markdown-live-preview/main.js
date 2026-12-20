@@ -1111,6 +1111,30 @@ function codeSections(lines) {
   return sections;
 }
 
+// Prism 同时支持 Python 2 和 3。实时阅览按 Python 3 区分内置函数和普通名称。
+// 只标记有差异的词，保留 Prism 的节点、类名和可复制的原文。
+function markPythonTokens(element) {
+  const legacy = /^(?:apply|basestring|buffer|cmp|coerce|execfile|file|intern|long|raw_input|reduce|reload|unichr|unicode|xrange)$/;
+  const dot = node => node?.matches?.(".token.punctuation") && node.textContent === ".";
+  for (const code of element.querySelectorAll("pre :is(code, .paperlive-code-row):is(.language-python, .language-py)")) {
+    for (const token of code.querySelectorAll(".token.keyword, .token.builtin")) {
+      if (dot(token.previousSibling) || legacy.test(token.textContent)) {
+        token.dataset.paperlivePython = "property";
+      } else if (token.textContent === "print" || token.textContent === "exec") {
+        token.dataset.paperlivePython = "builtin";
+      }
+    }
+    // Ellipsis 在 Prism 中是三个独立的点。只匹配相邻节点，跳过字符串和注释。
+    if (!code.textContent.includes("...")) continue;
+    for (const first of code.querySelectorAll(".token.punctuation")) {
+      if (!dot(first) || first.dataset.paperlivePython === "operator") continue;
+      const second = first.nextSibling;
+      if (!dot(second) || !dot(second.nextSibling)) continue;
+      for (const part of [first, second, second.nextSibling]) part.dataset.paperlivePython = "operator";
+    }
+  }
+}
+
 class QuotedCodeWidget extends WidgetType {
   constructor(section, indent) {
     super();
@@ -1150,6 +1174,7 @@ class QuotedCodeWidget extends WidgetType {
           span.classList.add("language-" + language);
           prism.highlightElement(span);
         }
+        markPythonTokens(container);
         view.requestMeasure();
       }).catch(error => console.warn("Paperlive: code highlight unavailable", error));
     }
@@ -2616,6 +2641,7 @@ module.exports = class QuoteListLivePreview extends Plugin {
     this.registerMarkdownPostProcessor(async (element, context) => {
       await renderReadingMath(element, context);
       preserveReadingSpaces(element);
+      markPythonTokens(element);
     });
   }
 };

@@ -278,6 +278,50 @@ if (localNotes?.length) test("existing quotes split, rejoin and keep structural 
   });
 });
 
+if (localNotes?.length) test("existing Python blocks distinguish builtins from methods without changing Prism or copied text", async t => {
+  const prism = require("prismjs");
+  require("prismjs/components/prism-python");
+  let functions = 0, methods = 0, ellipses = 0;
+  for (const path of localNotes) {
+    for (const block of markdown.parse(readFileSync(path, "utf8"), {})) {
+      const language = block.info.trim().split(/\s+/, 1)[0].toLowerCase();
+      if (block.type !== "fence" || !/^(py|python)$/.test(language) ||
+          !/\b(?:print|exec)\b|\.\.\./.test(block.content)) continue;
+      const root = document.createElement("div");
+      const code = root.appendChild(document.createElement("pre")).appendChild(document.createElement("code"));
+      code.className = "language-" + language;
+      code.textContent = block.content;
+      prism.highlightElement(code);
+      const tokens = [...code.querySelectorAll(".token")];
+      const classes = tokens.map(token => token.className);
+      const context = { getSectionInfo: () => null };
+      await plugin.process(root, context);
+      await plugin.process(root, context);
+      assert.ok(code.textContent === block.content);
+      assert.ok(tokens.every((token, i) => code.contains(token) && token.className === classes[i]));
+      for (const token of tokens) {
+        if (!token.matches(".keyword, .builtin") || !/^(print|exec)$/.test(token.textContent)) continue;
+        if (token.previousSibling?.textContent === ".") {
+          assert.equal(token.dataset.paperlivePython, "property");
+          methods++;
+        } else {
+          assert.equal(token.dataset.paperlivePython, "builtin");
+          functions++;
+        }
+      }
+      assert.equal(code.querySelector(".string[data-paperlive-python], .comment[data-paperlive-python]"), null);
+      const dots = code.querySelectorAll('[data-paperlive-python="operator"]');
+      assert.equal(dots.length % 3, 0);
+      for (let i = 0; i < dots.length; i += 3) {
+        assert.ok(dots[i].nextSibling === dots[i + 1] && dots[i + 1].nextSibling === dots[i + 2]);
+        assert.ok([dots[i], dots[i + 1], dots[i + 2]].every(dot => dot.textContent === "."));
+      }
+      ellipses += dots.length / 3;
+    }
+  }
+  t.diagnostic(functions + " builtin references, " + methods + " member references, " + ellipses + " ellipses");
+});
+
 if (localNotes?.length) test("reading keeps repeated spaces from existing paragraphs and list items without duplicating line breaks", async t => {
   const renderer = require("markdown-it")({ breaks: true });
   let runs = 0, blocks = 0;
