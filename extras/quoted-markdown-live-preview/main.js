@@ -1397,6 +1397,29 @@ function typeset(source, formula, doc) {
   return span;
 }
 
+// CodeMirror 在不可编辑的行内控件两侧各放一张零宽图片定位光标。开头的图片
+// 如果单独留在上一行，垂直移动会跳过公式所在的整行。让外层标记先于替换生效，
+// 同时保留替换相对原生反斜杠装饰的优先级。进入 TeX 时两层装饰一起撤掉。
+const inlineMathRun = Decoration.mark({ class: "paperlive-math-run", inclusive: true, reveal: "math-run" });
+inlineMathRun.startSide = Decoration.replace({ inclusiveStart: true }).startSide - 1;
+
+// 只给比整栏还长的公式提供横向滚动。普通公式设置 overflow 会改变行内基线。
+const measureInlineMath = {
+  read(view) {
+    const changes = [];
+    for (const run of view.contentDOM.querySelectorAll(".paperlive-math-run")) {
+      const widget = run.querySelector(".paperlive-formula-editor");
+      if (!widget || !run.clientWidth) continue;
+      const wide = Math.max(run.scrollWidth, widget.scrollWidth) > run.clientWidth + 1;
+      if (wide !== widget.classList.contains("paperlive-wide-formula")) changes.push({ widget, wide });
+    }
+    return changes;
+  },
+  write(changes) {
+    for (const { widget, wide } of changes) widget.classList.toggle("paperlive-wide-formula", wide);
+  },
+};
+
 class FormulaWidget extends WidgetType {
   constructor(source, formula, indent) {
     super();
@@ -1428,7 +1451,7 @@ class FormulaWidget extends WidgetType {
       view.focus();
     });
     void finishRenderMath().then(() => {
-      if (view.dom.contains(element)) view.requestMeasure();
+      if (view.dom.contains(element)) view.requestMeasure(this.formula.block ? undefined : measureInlineMath);
     }).catch(error => console.warn("Paperlive: MathJax unavailable", error));
     return element;
   }
@@ -1633,6 +1656,16 @@ class WidgetPreview {
             node.querySelector?.(".cm-html-embed u")))) this.schedule();
     });
     this.observer.observe(view.contentDOM, { childList: true, subtree: true });
+    // 刚输入过文字时，CodeMirror 可能合并分栏缩放通知。直接观察正文宽度，
+    // 在栏宽恢复后及时移除长公式的滚动条。
+    if (this.win.ResizeObserver) {
+      this.mathResize = new this.win.ResizeObserver(([entry]) => {
+        if (entry.contentRect.width === this.mathWidth) return;
+        this.mathWidth = entry.contentRect.width;
+        if (this.mathWidth && view.state.field(editorLivePreviewField, false)) view.requestMeasure(measureInlineMath);
+      });
+      this.mathResize.observe(view.contentDOM);
+    }
     this.schedule();
   }
 
@@ -1708,6 +1741,7 @@ class WidgetPreview {
 
   destroy() {
     this.observer.disconnect();
+    this.mathResize?.disconnect();
     if (this.frame) this.win.cancelAnimationFrame(this.frame);
     this.plugin.lineBreaks.flush();
   }
@@ -2684,6 +2718,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
       const formula = formulas[formulaIndex++];
       if (formula.from < from) continue;
       const raw = text.slice(formula.from, formula.to);
+      decorations.push(inlineMathRun.range(formula.from, formula.to));
       decorations.push(Decoration.replace({
         // 非活动行会用另一条 replace 隐藏开头的反斜杠。先覆盖整个公式，避免控件被吞掉。
         inclusiveStart: true,

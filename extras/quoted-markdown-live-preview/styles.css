@@ -512,6 +512,22 @@
   cursor: text;
 }
 
+/* 公式和两侧的光标定位元素一起折行，列表的悬挂缩进只在外层生效。 */
+.paperlive-math-run {
+  display: inline-block;
+  max-width: 100%;
+  text-indent: 0;
+  white-space: nowrap;
+}
+
+/* 只滚动公式内容，左右两个光标落点始终留在栏内。 */
+.paperlive-math-run > .paperlive-wide-formula {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  vertical-align: middle;
+}
+
 /* 宿主可能把预览放在结束行内或紧随其后。只隐藏该行的原生公式，保留下方去掉引用标记的预览。 */
 .markdown-source-view.mod-cm6.is-live-preview .paperlive-quoted-math-end :is(.cm-embed-block, .math-block, .hmd-fold-math),
 .markdown-source-view.mod-cm6.is-live-preview .paperlive-quoted-math-end + .cm-embed-block:has(.math-block) {

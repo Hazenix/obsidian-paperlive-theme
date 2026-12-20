@@ -23,6 +23,7 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 普通引用的下一行开头按退格 | 合并两行，同时移除多余的引用标记 |
 | 按上下键经过 Markdown 链接 | 保持网址和文件路径收起，避免临时折行。标题、引用和含行内代码的段落也适用。点击链接文字或用左右键进入编辑 |
 | 点击 `\(…\)` 或 `\[…\]` 公式 | 编辑该处 TeX，移开光标后恢复排版 |
+| 按 ↑ / ↓ 经过换行的行内公式 | 光标跟随公式折到下一行。公式比整栏还长时，可单独左右滚动查看，拉宽分栏后自动恢复 |
 | 编辑独占多行的 `\[…\]` 公式或引用内的 `$$` 公式 | 在源码下同步显示排版和编号。引用标记不参与公式计算，公式中的大于号照常显示 |
 | 按上下键进出独立公式或引用代码块 | 进入首行或末行源码，跳过围栏。长行先走完折行，离开后恢复预览 |
 | 点击引用里的代码 | 按点击位置进入对应的行和列，保留缩进和代码里的大于号 |
@@ -66,6 +67,8 @@ When the backticks are hidden, Chinese punctuation following inline code stays w
 In a quoted list, Enter creates a sibling item and Shift+Enter continues the same item. Press Enter on an empty item to move up one level. Numbering in the preview follows the first number of the list. Moving the caret to a number reveals its source. Inserting an item leaves the source of later items untouched.
 
 Use ↑ or ↓ to enter a standalone equation or quoted code block. The caret skips the opening and closing markers and follows wrapped lines. Click a character in quoted code to edit at that position.
+
+Inline equations wrap with their caret positions. An equation wider than the text column scrolls horizontally on its own. Widening the pane restores the normal inline layout.
 
 正文换行只在实时阅览中生效。空引用行上的 Enter、输入法选字、引用外的列表、提示块、代码块和普通表格沿用 Obsidian 的按键行为。
 

@@ -1223,6 +1223,44 @@ if (localNotes?.length) test("Chinese punctuation stays with the final character
   });
 });
 
+if (localNotes?.length) test("inline equations wrap with both caret buffers and expose editable TeX on click", async t => {
+  const samples = new Map();
+  for (const path of localNotes) {
+    const lines = readFileSync(path, "utf8").split(/\r?\n/);
+    for (const line of lines) {
+      if (!line.includes("\\(") || line.includes("\\\\(") || line.includes("|")) continue;
+      const kind = /^- /.test(line) ? "list" : /^\\\(/.test(line) ? "leading" :
+        /^\p{L}/u.test(line) && line.indexOf("\\(") !== line.lastIndexOf("\\(") ? "paragraph" : null;
+      if (kind && !samples.has(kind)) samples.set(kind, line);
+    }
+  }
+  if (!samples.size) return t.skip("No inline equations");
+  for (const [kind, line] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, line);
+    // 实时阅览在非活动行隐藏反斜杠。公式和外层标记都必须比它优先。
+    const escapes = [...line.matchAll(/\\(?=[()])/g)].map(match =>
+      Decoration.replace({}).range(match.index, match.index + 1));
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorView.decorations.of(Decoration.set(escapes))) });
+    const equations = widgets(view.state);
+    assert.ok(equations.length);
+    const runs = () => view.contentDOM.querySelectorAll(".paperlive-math-run");
+    assert.equal(runs().length, equations.length);
+    for (const [i, widget] of equations.entries()) {
+      const run = runs()[i];
+      const preview = run.querySelector(".paperlive-formula-editor");
+      assert.ok(preview.previousSibling.classList.contains("cm-widgetBuffer"));
+      assert.ok(preview.nextSibling.classList.contains("cm-widgetBuffer"));
+      preview.dispatchEvent(new document.defaultView.MouseEvent("mousedown", { button: 0 }));
+      assert.equal(view.state.selection.main.head, widget.formula.from + 2);
+      assert.equal(runs().length, equations.length - 1);
+      assert.ok(view.state.sliceDoc(widget.formula.from, widget.formula.to) === widget.source);
+      view.dispatch({ selection: { anchor: widget.formula.to } });
+      assert.equal(runs().length, equations.length);
+    }
+    assert.ok(view.state.doc.toString() === line);
+  });
+});
+
 if (localNotes?.length) test("inserting a quoted number keeps later items sequential without rewriting them", t => {
   const { undo, redo } = require("@codemirror/commands");
   for (const path of localNotes) {
