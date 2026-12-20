@@ -104,6 +104,16 @@
   text-indent: 0 !important;
 }
 
+/* 显示编号从一位进到两位时向左扩展，句点、正文和光标仍占原来的列。 */
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-list-ordinal {
+  display: inline-flex;
+  flex: none;
+  justify-content: flex-end;
+  width: var(--paperlive-number-width, 1ch);
+  font-variant-numeric: tabular-nums;
+  text-indent: 0;
+}
+
 /* 列表续行和自动折行从同一列开始。覆盖宿主按制表位测量的行内样式。 */
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-list-continuation {
   padding-inline-start: calc(var(--paperlive-list-depth) * 30px) !important;

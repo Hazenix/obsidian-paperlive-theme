@@ -81,7 +81,9 @@ When the backticks are hidden, Chinese punctuation following inline code stays w
 
 With Paperlive, ordinary list markers stay in place during IME composition. The plugin reserves space for extra digits so that the text stays aligned when numbering reaches 10. Within an item, Shift+Enter adds an aligned continuation. Enter on that line adds a sibling. Backspace at its start rejoins the text. A faint arrow marks two trailing spaces that force a line break in the same paragraph.
 
-In a quoted list, Enter creates a sibling item and Shift+Enter continues the same item. Both preserve tab and space indentation. Press Enter on an empty item to move up one level. Numbering in the preview follows the first number of the list. Moving the caret to a number reveals its source. Inserting an item leaves the source of later items untouched.
+In a quoted list, Enter creates a sibling item and Shift+Enter continues the same item. Both preserve tab and space indentation. Press Enter on an empty item to move up one level.
+
+Live Preview numbers ordinary and quoted lists from the first item at each level. Inserting or removing an item updates the displayed numbers. The plugin preserves the digits you wrote on other lines. Click a renumbered item’s number to select its original digits.
 
 Use ↑ or ↓ to enter a standalone equation or quoted code block. The caret skips the opening and closing markers and follows wrapped lines. Click a character in quoted code to edit at that position.
 
@@ -95,7 +97,7 @@ Live Preview displays grouped numeric HTTP and HTTPS references as a compact lis
 
 正文换行只在实时阅览中生效。空引用行和普通列表首行上的 Enter、输入法选字、任务列表、提示块、代码块和普通表格沿用 Obsidian 的按键行为。
 
-引用里的编号列表从首项开始顺序显示。在中间插入一项时，插件只写入新条目，后续条目的 Markdown 保持原样。把光标移到编号上可以查看或修改原始数字。引用里的代码框和表格结束后，续段保留所在列表的缩进。
+普通列表和引用里的有序列表都按每一层的首项顺序编号。插入或删除条目后，实时阅览会更新后续编号，插件保留其他行原有的数字。单击重新编号的数字就能选中原始数字，句点和空格会保留。引用里的代码框和表格结束后，续段保留所在列表的缩进。
 
 列表里的续段与列表项使用相同的段间距。列表内的引用框上下各留 1rem，框内段落之间留 0.5rem。配合新版主题使用时，每一级的列表正文、续段和引用框都按 30px 缩进。
 

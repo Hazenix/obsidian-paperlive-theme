@@ -1611,6 +1611,79 @@ if (localNotes?.length) test("inline equations wrap with both caret buffers and 
   });
 });
 
+if (localNotes?.length) test("ordinary list numbers follow the first item at each depth in existing notes", t => {
+  let checked = 0;
+  for (const path of localNotes) {
+    const source = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    if (!/^[ \t]*\d+[.)] /m.test(source)) continue;
+    const lines = source.split("\n"), counters = [], expected = new Map();
+    for (const token of markdown.parse(source, {})) {
+      if (token.type === "ordered_list_open") counters.push(Number(token.attrGet("start") ?? 1));
+      if (token.type === "bullet_list_open") counters.push(null);
+      if (token.type === "ordered_list_close" || token.type === "bullet_list_close") counters.pop();
+      if (token.type !== "list_item_open" || counters.at(-1) == null) continue;
+      const row = token.map[0], ordinal = counters[counters.length - 1]++;
+      const match = /^[ \t]*(\d+)[.)][ \t]+(?!\[.\](?:\s|$))/.exec(lines[row]);
+      if (!match) continue;
+      checked++;
+      if (match[1] !== String(ordinal)) expected.set(row, String(ordinal));
+    }
+    const state = editor(source), actual = new Map();
+    state.field(plugin.previewField).index.decorations.between(0, state.doc.length, (from, to, value) => {
+      if (value.spec.reveal !== "ordinal" || value.spec.widget.quoted) return;
+      // 句点和空格都要留给编辑器，尤其是刚按下回车还没有正文时。
+      assert.match(state.sliceDoc(from, to), /^\d+$/);
+      actual.set(state.doc.lineAt(from).number - 1, value.spec.widget.label);
+    });
+    assert.deepEqual(actual, expected);
+  }
+  if (!checked) return t.skip("No ordered list items");
+  t.diagnostic(checked + " ordered list items");
+});
+
+if (localNotes?.length) test("ordinary list numbers survive deletion, undo and editing a repeated marker", t => {
+  const { undo, redo } = require("@codemirror/commands");
+  for (const path of localNotes) {
+    const match = /^1\. \p{L}[^\n|]*\n1\. \p{L}[^\n|]*\n1\. \p{L}[^\n|]*$/mu.exec(
+      readFileSync(path, "utf8").replace(/\r\n?/g, "\n"));
+    if (!match) continue;
+    const view = mountEditor(t, match[0]);
+    const labels = () => Array.from(view.contentDOM.querySelectorAll(".paperlive-list-ordinal"), el => el.textContent);
+    const second = view.state.doc.line(2);
+    assert.deepEqual(labels(), ["2", "3"]);
+    const marker = view.contentDOM.querySelector(".paperlive-list-ordinal");
+    const click = options => marker.dispatchEvent(new document.defaultView.MouseEvent("mousedown",
+      { button: 0, cancelable: true, ...options }));
+    assert.ok(click({ shiftKey: true }) && click({ button: 2 }));
+    assert.equal(click(), false);
+    assert.equal(view.state.selection.main.anchor, second.from);
+    assert.equal(view.state.selection.main.head, second.from + 1);
+    assert.deepEqual(labels(), ["3"]);
+    view.dispatch({ selection: { anchor: second.to } });
+    assert.deepEqual(labels(), ["2", "3"]);
+    view.dispatch({ changes: { from: second.from, to: second.to + 1 } });
+    // 整行删除让光标落在下一行的首位，先显示原始数字，进入正文再显示顺序号。
+    assert.equal(view.state.selection.main.head, second.from);
+    assert.deepEqual(labels(), []);
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    assert.deepEqual(labels(), ["2"]);
+    assert.ok(undo(view));
+    assert.deepEqual(labels(), ["2", "3"]);
+    assert.ok(redo(view));
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    assert.deepEqual(labels(), ["2"]);
+    assert.ok(undo(view) && view.state.doc.toString() === match[0]);
+    // 第二项的源码仍写着 1，续行后按回车应接显示的 2，生成第 3 项。
+    view.dispatch({ selection: { anchor: second.to } });
+    assert.ok(pressReturn(view, { shiftKey: true }));
+    assert.ok(pressReturn(view));
+    assert.ok(view.state.doc.toString() === match[0].slice(0, second.to) + "\n3. " + match[0].slice(second.to));
+    assert.deepEqual(labels(), ["2", "4"]);
+    return;
+  }
+  t.skip("No repeated ordered list markers");
+});
+
 if (localNotes?.length) test("inserting a quoted number keeps later items sequential without rewriting them", t => {
   const { undo, redo } = require("@codemirror/commands");
   for (const path of localNotes) {

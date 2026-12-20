@@ -2630,19 +2630,38 @@ class MultilineImageWidget extends WidgetType {
   }
 }
 
-// Markdown 按首项的序号递增。插入条目后只更新显示，保留其他行的原始编号和缩进。
-class QuotedOrdinal extends WidgetType {
-  constructor(label) {
+// 同层同类列表从首项编号递增。下一个列表换用不同分隔符时重新起算。
+function listNumber(label, previous) {
+  const delimiter = label.at(-1);
+  const ordinal = previous?.delimiter === delimiter ? previous.ordinal + 1 : Number(label.slice(0, -1));
+  return { delimiter, ordinal };
+}
+
+// 插入条目后只更新显示，保留其他行的原始编号和缩进。
+class ListOrdinal extends WidgetType {
+  constructor(label, quoted) {
     super();
     this.label = label;
+    this.quoted = quoted;
   }
 
-  eq(other) { return this.label === other.label; }
+  eq(other) { return this.label === other.label && this.quoted === other.quoted; }
 
   toDOM(view) {
     const span = view.dom.ownerDocument.createElement("span");
-    span.className = "paperlive-quote-number";
+    span.className = this.quoted ? "paperlive-quote-number" : "paperlive-list-ordinal";
     span.textContent = this.label;
+    // Outliner 会把折叠的光标吸附到正文。单击时只选中原数字，保留分隔符和输入空格。
+    span.addEventListener("mousedown", event => {
+      if (event.button !== 0 || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+      const anchor = view.posAtDOM(span, 0);
+      const digits = /^\d+/.exec(view.state.sliceDoc(anchor, anchor + 10));
+      if (!digits) return;
+      event.preventDefault();
+      event.stopPropagation();
+      view.dispatch({ selection: { anchor, head: anchor + digits[0].length } });
+      view.focus();
+    });
     return span;
   }
 
@@ -2686,8 +2705,7 @@ function quotedItem(content, columns, soft, prefix) {
       marker: match[2].length > 1 ? quotedNumber : quotedListMarker,
     };
     if (item.marker === quotedNumber) {
-      item.delimiter = match[2].at(-1);
-      item.ordinal = previous?.delimiter === item.delimiter ? previous.ordinal + 1 : Number(match[2].slice(0, -1));
+      Object.assign(item, listNumber(match[2], previous));
       const label = item.ordinal + item.delimiter;
       if (label !== match[2]) item.label = label;
     }
@@ -2722,7 +2740,7 @@ function decorateQuote(decorations, from, prefix, depth, item, repair, lists) {
       decorations.push(item.marker.range(markerStart, markerEnd));
       if (item.label) {
         decorations.push(Decoration.replace({
-          widget: new QuotedOrdinal(item.label), reveal: "ordinal",
+          widget: new ListOrdinal(item.label, true), reveal: "ordinal",
         }).range(markerStart, markerEnd));
       }
       if (markerEnd < start + item.width) decorations.push(padding.range(markerEnd, start + item.width));
@@ -2797,14 +2815,14 @@ function restoreQuoteFormatting(decorations, outer, from, content) {
 
 // 只续写紧邻条目正文的同层文字。独立段落、勾选框和代码仍交给宿主。
 // 源码中列表标记的宽度与编辑器中实际绘制的缩进无关。
-function listTextRow(line, marker, level, previous, beforeSoft, afterSoft) {
+function listTextRow(line, marker, level, previous, beforeSoft, afterSoft, number) {
   if (marker) {
     const [lead, label] = marker;
     const content = line.slice(lead.length);
     if ((!content && !afterSoft) || !isBodyLine(content) || /^(?:\[[^\]]?\](?:\s|$)|\x60{3}|~{3})/.test(content) ||
         /[ \t]{5}$/.test(lead) || label.length > 10) return null;
     const row = { lead, marker: label, level, width: lead.length };
-    if (label.length > 1) row.ordinal = Number(label.slice(0, -1));
+    if (number) row.ordinal = number.ordinal;
     return row;
   }
   if (!previous || previous.level !== level) return null;
@@ -2881,6 +2899,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
   let repairQuote = false;
   const listColumns = [];
   const outerLists = [];
+  const numbers = [];
   // Obsidian 会把缩进四列以上的列表表格显示为源码。仅接管属于列表正文的表格，
   // 不接管顶层表格、独立缩进代码或列表正文中再多缩进四列的代码示例。
   function listTableAt(index) {
@@ -2909,7 +2928,15 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
     }
     const withinList = indent - (outerLists.at(-1) ?? 0) <= 3;
     const marker = withinList && /^\s*([-+*]|\d+[.)])\s+/.exec(line);
-    if (marker) outerLists.push(indent + marker[1].length + 1);
+    // 子列表、缩进续文和空行不重置父级编号。回到父级或离开列表时丢弃更深层计数。
+    let number;
+    if (marker) {
+      const label = marker[1];
+      if (label.length > 1 && label.length <= 10) number = listNumber(label, numbers[outerLists.length]);
+      numbers[outerLists.length] = number;
+      outerLists.push(indent + label.length + 1);
+    }
+    if (line.trim()) numbers.length = outerLists.length;
     const quote = withinList && quoteMarker.exec(line);
     const lists = quote ? outerLists.length : 0;
     const depth = quote ? quote[0].split(">").length - 1 : 0;
@@ -2968,7 +2995,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
     body[index] = Number(isBodyLine(line, !outerLists.length));
     if (!quote && withinList && outerLists.length) {
       const previous = listRows.get(index);
-      const row = listTextRow(line, marker, outerLists.length, previous, beforeSoft, afterSoft);
+      const row = listTextRow(line, marker, outerLists.length, previous, beforeSoft, afterSoft, number);
       if (row) {
         listRows.set(index + 1, row);
         if (!row.marker) {
@@ -3158,6 +3185,13 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
         textStarts[index] = from + quote[0].length + item.width;
       } else if (marker && !/^(?: *[-*_]){3,} *$/.test(line) && !/^\[.\](?:\s|$)/.test(line.slice(marker[0].length))) {
         textStarts[index] = from + marker[0].length;
+        // 只替换数字，保留句点和真实空格，让空条目的拼音输入仍有原生文本落点。
+        if (number && String(number.ordinal) !== marker[1].slice(0, -1)) {
+          const left = from + marker[0].indexOf(marker[1]);
+          decorations.push(Decoration.replace({
+            widget: new ListOrdinal(String(number.ordinal), false), reveal: "ordinal",
+          }).range(left, left + marker[1].length - 1));
+        }
         // 只标记多位编号。位置随当前源码更新，不拆分输入法正在编辑的文本节点。
         if (marker[1].length > 2) {
           decorations.push(Decoration.line({
