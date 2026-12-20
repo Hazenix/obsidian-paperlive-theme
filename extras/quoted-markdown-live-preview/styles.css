@@ -104,6 +104,13 @@
   text-indent: 0 !important;
 }
 
+/* 列表续行和自动折行从同一列开始。覆盖宿主按制表位测量的行内样式。 */
+.markdown-source-view.mod-cm6.is-live-preview .cm-line.paperlive-list-continuation {
+  padding-inline-start: calc(var(--paperlive-list-depth) * 30px) !important;
+  text-indent: 0 !important;
+  padding-top: 0;
+}
+
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote.paperlive-quote-item :is(.typora-quote-list-marker, .paperlive-quote-number) {
   display: inline-block;
   box-sizing: border-box;
@@ -477,6 +484,19 @@
 
 .markdown-rendered .paperlive-spaces {
   white-space: pre-wrap;
+}
+
+/* 仅在编辑时提示行末的两个空格。箭头不占字宽，不参与选区和复制。 */
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-hard-break::after {
+  content: "↓" / "";
+  position: absolute;
+  margin-inline-start: 0.7rem;
+  color: var(--text-normal);
+  opacity: 0.35;
+  font: 600 0.8rem/1.6rem system-ui, sans-serif;
+  transform: scaleX(0.75);
+  pointer-events: none;
+  user-select: none;
 }
 
 /* 空行也是编辑行。保留正文行高，光标进出时相邻文本不会跳动。 */

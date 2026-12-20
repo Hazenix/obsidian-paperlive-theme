@@ -6,8 +6,8 @@ const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/
 const quotedListMarker = Decoration.mark({ class: "typora-quote-list-marker" });
 const quotedNumber = Decoration.mark({ class: "paperlive-quote-number" });
 const listPadding = Decoration.mark({ class: "paperlive-list-padding" });
-// 空行没有正文能为光标定位。只在此时完全收起缩进，输入文字后恢复原始空格。
-const emptyPadding = Decoration.replace({});
+// 续行的缩进已由整行的内边距提供。收起对应源字符，避免留下第二个光标落点。
+const hiddenPadding = Decoration.replace({});
 const quotedListPattern = /^([ \t]*)([-+*]|\d{1,9}[.)])([ \t]+|$)/;
 const nestedQuotePrefix = Decoration.mark({ class: "paperlive-quote-prefix" });
 const quotedHeadingPattern = /^ {0,3}(#{1,6})[ \t]+/;
@@ -277,11 +277,12 @@ function moveToBlockLine(view, line, step, goal, entering, item) {
 
 // 从第二视觉行向上时，命中点可能是编号后的空格。续行的原子范围还会把这个
 // 落点推到上一段。仅纠正越过本行正文起点的移动，保留正常折行和左右键编辑。
-function moveUpInsideQuote(view, index, line, cursor) {
+function moveUpInsideItem(view, index, line, cursor) {
   const item = index.quotedItems.get(line.number);
-  const prefix = item ? quoteMarker.exec(line.text)[0].length + item.width : index.quotedText[line.number - 1];
+  const prefix = item ? quoteMarker.exec(line.text)[0].length + item.width :
+    index.quotedText[line.number - 1] || index.listRows.get(line.number)?.width;
+  if (!prefix || cursor.head <= line.from + prefix) return false;
   const start = line.from + prefix;
-  if (!prefix || cursor.head <= start) return false;
   const first = view.coordsAtPos(start, 1);
   const caret = view.coordsAtPos(cursor.head, cursor.assoc || -1);
   if (!first || !caret || caret.top < first.bottom || view.moveVertically(cursor, false).head >= start) return false;
@@ -305,7 +306,7 @@ function moveAcrossBlock(view, index, down) {
   const { doc, selection } = view.state;
   if (!selection.main.empty || selection.ranges.length !== 1) return false;
   const line = doc.lineAt(selection.main.head);
-  if (!down && moveUpInsideQuote(view, index, line, selection.main)) return true;
+  if (!down && moveUpInsideItem(view, index, line, selection.main)) return true;
   // 窄栏中，长网址可能把制表符或圆点单独挤到上一视觉行。若从正文开头
   // 再次命中该前缀，校正后会停在原处。直接从标记所在行向上寻找落点。
   if (!down && line.number > 1 && selection.main.head === index.textStarts[line.number - 1]) {
@@ -330,7 +331,8 @@ function moveAcrossBlock(view, index, down) {
   const listBoundary = adjacent.number !== line.number + step && (
     (index.body[line.number - 1] && index.textStarts[adjacent.number - 1] && listItem.test(adjacent.text)) ||
     (index.body[adjacent.number - 1] && index.textStarts[line.number - 1] && listItem.test(line.text)));
-  if (!listBoundary && !code && !fence && !index.quotedText[adjacent.number - 1] && !index.quotedItems.has(adjacent.number) &&
+  const continuation = index.listRows.get(adjacent.number)?.marker === null;
+  if (!listBoundary && !continuation && !code && !fence && !index.quotedText[adjacent.number - 1] && !index.quotedItems.has(adjacent.number) &&
       !nestedTableLinePattern.test(adjacent.text)) return false;
   // 长段落和代码先走完当前行的软折行，才允许进入或离开块。
   const caret = view.coordsAtPos(selection.main.head, selection.main.assoc || step);
@@ -342,7 +344,7 @@ function moveAcrossBlock(view, index, down) {
   if (!target) return false;
   const goal = selection.main.goalColumn ?? caret.left - view.contentDOM.getBoundingClientRect().left;
   const intoCode = (leaving ? nativeFence(view, index, target) : code) === step;
-  if (listBoundary || intoCode) {
+  if (listBoundary || intoCode || index.listRows.get(target.number)?.marker === null) {
     // 普通代码已经显示在编辑器里。直接定位到首行或末行，保留代码开头的空格和 >。
     const row = intoCode ? doc.line(target.number + step) : target;
     const start = index.textStarts[row.number - 1] || row.from;
@@ -1944,6 +1946,7 @@ async function renderReadingContents(element, context, plugin) {
 }
 
 const blankLine = Decoration.line({ class: "paperlive-gap" });
+const hardBreak = Decoration.mark({ class: "paperlive-hard-break" });
 const paragraphBoundary = Decoration.mark({});
 const softReturn = StateEffect.define({
   map: (position, changes) => changes.mapPos(position, 1, MapMode.TrackAfter) ?? undefined,
@@ -2207,7 +2210,9 @@ function blockSpace(lines, index, { inCallout, lists, besideListTable, outerList
   let kind = "paragraph";
   if (besideListTable) kind = "list-table";
   else if (tableRow.test(before) || tableRow.test(after)) kind = "table";
-  else if (headingStart.test(before) || headingStart.test(after)) kind = "heading";
+  // 列表内的标题可以从第四列之后开始。只在父条目允许的缩进内去掉前导空白。
+  else if (headingStart.test(inList ? before.trimStart() : before) ||
+           headingStart.test(inList ? after.trimStart() : after)) kind = "heading";
   else if (inList) {
     // 列表中引用框的外边距是 1rem，框内段落与列表续段都是 0.5rem。
     kind = !depth && (quoteMarker.test(before) || quoteMarker.test(after)) ? "list-quote" : "list";
@@ -2387,7 +2392,17 @@ function createTable(view, line, header) {
   return true;
 }
 
-function nextQuotedMarker(item) {
+// 行末的两个空格只在同段有下文时表示强制换行。列表换项、空引用、
+// 标题和表格行末的空格不产生箭头。围栏、公式及提示块由外层索引跳过。
+function hasHardBreak(line, next, depth) {
+  if (!next || !line.endsWith("  ") || quoteDepth(next) !== depth) return false;
+  const before = line.replace(quoteMarker, "").replace(listItem, "").trim();
+  const after = next.replace(quoteMarker, "").trimStart();
+  return before && after && isBodyLine(before) && isBodyLine(after) &&
+    !/^(?:\x60{3}|~{3}|=+\s*$)/.test(after);
+}
+
+function nextListMarker(item) {
   if (!item) return "";
   if (item.ordinal == null) return item.lead;
   return item.lead.replace(/\d+/, digits => String(item.ordinal + 1).padStart(digits.length, "0"));
@@ -2475,13 +2490,16 @@ function handleReturn(event, view, field) {
       contentDOM.ownerDocument.querySelector(".suggestion-container, .cm-tooltip-autocomplete")) return false;
   const header = index.headers.get(line.number);
   if (header && from === to && from === line.to && !event.shiftKey) return createTable(view, line, header);
-  const item = index.quotedItems.get(line.number);
-  const prefixLength = item ? quoteMarker.exec(line.text)[0].length : index.quotedText[line.number - 1];
+  const quoted = index.quotedItems.get(line.number);
+  const item = quoted ?? index.listRows.get(line.number);
+  // 普通条目的回车由宿主续写、退层和重排编号。只接管段内换行及续行上的按键。
+  if (!quoted && item?.marker && !event.shiftKey) return false;
+  const prefixLength = quoted ? quoteMarker.exec(line.text)[0].length : index.quotedText[line.number - 1];
   const start = line.from + prefixLength + (item?.width ?? 0);
   // 刚被拆开的模型特殊标记可能只剩下半边，竖线不再能通过普通段落的检查。
   const previous = from === to && index.formatSplits?.find(split =>
     split.to === from && from === start + split.open);
-  if (to > line.to || from < start || (!previous && !prefixLength && !index.body[line.number - 1])) return false;
+  if (to > line.to || from < start || (!item && !previous && !prefixLength && !index.body[line.number - 1])) return false;
 
   const prefix = line.text.slice(0, prefixLength);
   let replaceFrom = from, replaceTo = to, insert;
@@ -2493,9 +2511,13 @@ function handleReturn(event, view, field) {
     } else if (item.empty && item.marker) {
       // 空条目按回车只退一层，保留外面的引用。
       replaceFrom = line.from + prefixLength;
-      insert = nextQuotedMarker(item.parent);
+      insert = nextListMarker(item.parent);
+    } else if (!quoted && item.empty) {
+      // 刚按过 Shift+Enter 又按 Enter，原地把空续行改成下一项。
+      replaceFrom = line.from;
+      insert = nextListMarker(item);
     } else {
-      insert = "\n" + prefix + nextQuotedMarker(item);
+      insert = "\n" + prefix + nextListMarker(item);
     }
   } else {
     // 段落之间另加一个只有 > 的分隔行。前缀本身始终可以编辑。
@@ -2531,7 +2553,7 @@ function handleReturn(event, view, field) {
   }
   // 行尾分段后，原来的单换行仍在光标后。保留它的落点，避免三个连续换行
   // 被当成粘贴的双空行一起收起。原本已经是段间距的空行保持原样。
-  if (!event.shiftKey && !prefix && to === line.to && line.number < state.doc.lines &&
+  if (!event.shiftKey && !item && !prefix && to === line.to && line.number < state.doc.lines &&
       !index.spacing.has(line.number + 1)) {
     effects.push(softReturn.of(from + insert.length));
   }
@@ -2688,7 +2710,7 @@ function decorateQuote(decorations, from, prefix, depth, item, repair, lists) {
   }
   decorations.push(nestedQuotePrefix.range(from, start));
   if (item) {
-    const padding = item.empty ? emptyPadding : listPadding;
+    const padding = item.empty ? hiddenPadding : listPadding;
     // 引用不重置圆点形状的层级。缩进已另计外层列表，不能再加一次。
     classes.push("paperlive-quote-item", "paperlive-quote-level-" + Math.min(lists + item.level, 3));
     styles.push("--paperlive-list-depth:" + item.level);
@@ -2773,6 +2795,29 @@ function restoreQuoteFormatting(decorations, outer, from, content) {
   }
 }
 
+// 只续写紧邻条目正文的同层文字。独立段落、勾选框和代码仍交给宿主。
+// 源码中列表标记的宽度与编辑器中实际绘制的缩进无关。
+function listTextRow(line, marker, level, previous, beforeSoft, afterSoft) {
+  if (marker) {
+    const [lead, label] = marker;
+    const content = line.slice(lead.length);
+    if ((!content && !afterSoft) || !isBodyLine(content) || /^(?:\[[^\]]?\](?:\s|$)|\x60{3}|~{3})/.test(content) ||
+        /[ \t]{5}$/.test(lead) || label.length > 10) return null;
+    const row = { lead, marker: label, level, width: lead.length };
+    if (label.length > 1) row.ordinal = Number(label.slice(0, -1));
+    return row;
+  }
+  if (!previous || previous.level !== level) return null;
+  const indent = /^[ \t]*/.exec(line)[0];
+  const content = line.slice(indent.length);
+  if (!indent || (!content && !beforeSoft) || !isBodyLine(content) ||
+      indentColumns(line) < indentColumns(previous.lead.replace(/\S/g, " "))) return null;
+  // 在词间空格前换行时，光标在新缩进与原有空格之间。把空格也收起会让浏览器
+  // 的组合输入从光标后一个字符开始。只隐藏本次实际插入的缩进。
+  const width = beforeSoft ? Math.min(previous.width, indent.length) : indent.length;
+  return { ...previous, width, marker: null, empty: !content };
+}
+
 // 在文档变化时建立一次索引。光标移动只需恢复选区内的源码，不重新扫描长笔记。
 function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
   const decorations = [];
@@ -2784,6 +2829,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
   const textStarts = new Uint32Array(lines.length);
   const quotedText = new Uint32Array(lines.length);
   const quotedItems = new Map();
+  const listRows = new Map();
   const linkLines = new Set();
   const spacing = new Set();
   const paragraphPairs = new Set();
@@ -2920,6 +2966,22 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
       continue;
     }
     body[index] = Number(isBodyLine(line, !outerLists.length));
+    if (!quote && withinList && outerLists.length) {
+      const previous = listRows.get(index);
+      const row = listTextRow(line, marker, outerLists.length, previous, beforeSoft, afterSoft);
+      if (row) {
+        listRows.set(index + 1, row);
+        if (!row.marker) {
+          // 收起续行缩进，实际列宽交给整行的 padding。退格与方向键只跨一次边界。
+          const textStart = from + row.width;
+          textStarts[index] = textStart;
+          decorations.push(Decoration.line({
+            class: "paperlive-list-continuation", attributes: { style: "--paperlive-list-depth:" + row.level },
+          }).range(from), hiddenPadding.range(from, textStart));
+          boundaries.push(paragraphBoundary.range(from - 1, textStart));
+        }
+      }
+    }
     if (item && /[ \t]$/.test(item.lead)) {
       const bodyText = content.slice(item.width);
       if (isBodyLine(bodyText) && !/^(?:\[[^\]]?\](?:\s|$)|\x60{3}|~{3})/.test(bodyText)) {
@@ -3062,6 +3124,10 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
         }
       }
     }
+    if (!inCallout && withinList && hasHardBreak(line, lines[index + 1], depth)) {
+      // HyperMD 会把两个空格拆进不同的 span。只给最后一个字符加提示，避免画两次。
+      decorations.push(hardBreak.range(start - 2, start - 1));
+    }
     if (!inCallout && withinList && line.includes("](") &&
         (body[index] || quotedText[index] || listItem.test(content || line) ||
           headingStart.test(content || line) || (outerLists.length && isBodyLine(line.trimStart())))) {
@@ -3136,7 +3202,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
   }
   return {
     decorations: Decoration.set(decorations, true), boundaries: Decoration.set(boundaries),
-    outer: Decoration.set(outer, true), body, textStarts, quotedText, quotedItems, linkLines, softReturns, fences, codeEdges, spacing, paragraphPairs, headers,
+    outer: Decoration.set(outer, true), body, textStarts, quotedText, quotedItems, listRows, linkLines, softReturns, fences, codeEdges, spacing, paragraphPairs, headers,
     notePath, ambiguous: [...ambiguous],
     breakSignature: notePath && ambiguous.size ? layoutFingerprint(text) : null,
   };

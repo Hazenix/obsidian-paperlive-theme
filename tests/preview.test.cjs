@@ -1119,6 +1119,152 @@ if (localNotes?.length) test("paragraphs and blockquotes in existing lists use t
   t.diagnostic([...samples.keys()].join(", "));
 });
 
+if (localNotes?.length) test("list headings and explicit line breaks match the original blocks", t => {
+  let headings = 0, breaks = 0, exclusions = 0;
+  for (const path of localNotes) {
+    const source = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    if (!/\S  $|^[ \t]{4,}#+ /m.test(source)) continue;
+    const lines = source.split("\n");
+    const gaps = new Set(), hints = new Set();
+    const state = editor(source);
+    state.facet(EditorView.decorations)[0].between(0, state.doc.length, (from, to, value) => {
+      const row = state.doc.lineAt(from).number - 1;
+      if (value.spec.widget?.className?.includes("paperlive-space-heading")) gaps.add(row);
+      if (value.spec.class === "paperlive-hard-break") {
+        assert.equal(state.sliceDoc(from - 1, to), "  ");
+        assert.equal(to, state.doc.line(row + 1).to);
+        assert.equal(to - from, 1, "A token boundary between spaces must not split the hint");
+        assert.ok(!hints.has(row));
+        hints.add(row);
+      }
+    });
+    let depth = 0, calloutEnd = 0;
+    for (const token of markdown.parse(source, {})) {
+      if (token.type === "list_item_open") depth++;
+      if (token.type === "list_item_close") depth--;
+      if (!token.map) continue;
+      const [first, end] = token.map;
+      if (token.type === "blockquote_open" && /^\s*>\s*\[!/.test(lines[first])) calloutEnd = end;
+      if (first < calloutEnd || token.type === "fence") {
+        for (let i = first; i < end; i++) {
+          if (!lines[i].endsWith("  ")) continue;
+          assert.ok(!hints.has(i));
+          exclusions++;
+        }
+      } else if (token.type === "heading_open" && depth && /^[ \t]{4,}#+ /.test(lines[first])) {
+        for (const i of [first - 1, end]) {
+          if (lines[i]?.trim() || !lines[i - 1]?.trim() || !lines[i + 1]?.trim()) continue;
+          assert.ok(gaps.has(i));
+          headings++;
+        }
+      } else if (token.type === "inline" && token.children.some(child => child.type === "hardbreak")) {
+        // 从独立解析器取段落范围，避免把分隔行、列表换项或围栏里的空格当成换行。
+        for (let i = first; i < end - 1; i++) {
+          if (!/\S  +$/.test(lines[i])) continue;
+          assert.ok(hints.has(i));
+          hints.delete(i);
+          breaks++;
+        }
+      }
+    }
+    assert.equal(hints.size, 0, "Unexpected hard break outside a paragraph");
+    assert.ok(state.doc.toString() === source);
+  }
+  t.diagnostic(headings + " list heading margins, " + breaks + " hard breaks, " + exclusions + " exclusions");
+});
+
+if (localNotes?.length) test("list soft breaks keep the original word space outside the hidden indent", t => {
+  const { deleteCharBackward } = require("@codemirror/commands");
+  for (const path of localNotes) {
+    for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+      const match = /^((?:[-+*]|\d+\.) )\p{L}[\p{L}\p{N}]+(?= \p{L})/u.exec(line);
+      if (!match || line.includes("|")) continue;
+      const view = mountEditor(t, line);
+      const anchor = match[0].length;
+      view.dispatch({ selection: { anchor } });
+      assert.ok(pressReturn(view, { shiftKey: true }));
+      const caret = view.state.selection.main.head;
+      const continuation = view.state.doc.line(2);
+      assert.equal(caret - continuation.from, match[1].length);
+      // 文档偏移正确时，DOM 选区仍可能被推到空格后。输入法沿用 DOM 的落点。
+      const { node, offset } = view.domAtPos(caret, 1);
+      assert.equal(view.posAtDOM(node, offset), caret);
+      assert.ok(view.contentDOM.lastElementChild.textContent.startsWith(" "));
+      assert.ok(deleteCharBackward(view));
+      assert.ok(view.state.doc.toString() === line);
+      return;
+    }
+  }
+  t.skip("No space between words in a list found");
+});
+
+if (localNotes?.length) test("ordinary list soft breaks align, rejoin and continue without changing other items", async t => {
+  const { cursorCharBackward, cursorCharForward, deleteCharBackward, undo, redo } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    const lines = text.split("\n"), parents = [];
+    for (const token of markdown.parse(text, {})) {
+      if (token.type === "list_item_close") parents.pop();
+      if (token.type !== "list_item_open") continue;
+      const n = token.map[0];
+      parents.push(n);
+      const match = /^([ \t]*)([-*+]|\d+\.) (?=\p{L}|\[\p{L}|\[.\] |$)/u.exec(lines[n]);
+      if (!match || n - parents[0] > 24 || lines[n].includes("|")) continue;
+      const [lead, indent, marker] = match;
+      const body = lines[n].slice(lead.length);
+      const kind = !body ? "empty" : /^\[.\] /.test(body) ? "task" : indent.includes("\t") ? "tab" :
+        parents.length > 1 ? "nested" : marker === "9." ? "9 to 10" : marker.length > 1 ? "number" : "bullet";
+      if (samples.has(kind)) continue;
+      const before = lines.slice(parents[0], n + 1).join("\n");
+      const after = n + 1 < lines.length ? "\n" + lines[n + 1] : "";
+      samples.set(kind, { before, after, lead, body, level: parents.length });
+    }
+  }
+  if (!samples.size) return t.skip("No list items found");
+  for (const [kind, { before, after, lead, body, level }] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, before + after);
+    view.dispatch({ selection: { anchor: before.length } });
+    const soft = () => pressReturn(view, { shiftKey: true });
+    const same = inserted => assert.ok(view.state.doc.toString() === before + inserted + after);
+    assert.ok(!pressReturn(view));
+    assert.ok(!pressReturn(view, { shiftKey: true, isComposing: true }));
+    if (kind === "task" || kind === "empty") {
+      assert.ok(!soft());
+      return same("");
+    }
+    const padding = "\n" + lead.replace(/\S/g, " ");
+    const sibling = "\n" + lead.replace(/\d+/, digits => String(Number(digits) + 1));
+    assert.ok(soft());
+    same(padding);
+    const row = view.contentDOM.querySelector(".paperlive-list-continuation");
+    assert.equal(row.style.getPropertyValue("--paperlive-list-depth"), String(level));
+    assert.ok(cursorCharBackward(view));
+    assert.equal(view.state.selection.main.head, before.length);
+    assert.ok(cursorCharForward(view));
+    assert.equal(view.state.selection.main.head, before.length + padding.length);
+    assert.ok(soft());
+    same(padding.repeat(2));
+    assert.ok(deleteCharBackward(view));
+    same(padding);
+    assert.ok(deleteCharBackward(view));
+    same("");
+    assert.ok(soft());
+    assert.ok(pressReturn(view));
+    same(sibling);
+    assert.ok(undo(view));
+    same(padding);
+    assert.ok(redo(view));
+    same(sibling);
+    assert.ok(undo(view));
+    const insert = body.match(/\p{L}/u)[0];
+    const at = view.state.selection.main.head;
+    view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length } });
+    assert.ok(pressReturn(view));
+    same(padding + insert + sibling);
+  });
+});
+
 if (localNotes?.length) test("quoted lists follow the nesting parsed from existing Markdown", t => {
   let items = 0, ordered = 0, children = 0;
   for (const path of localNotes) {
@@ -2610,7 +2756,12 @@ test("Enter respects Markdown blocks, suggestions, composition and shortcuts", t
   for (let i = 1; i < view.state.doc.lines; i++) {
     view.dispatch({ selection: { anchor: view.state.doc.line(i).to } });
     assert.equal(pressReturn(view), false, "line " + i);
-    assert.equal(pressReturn(view, { shiftKey: true }), false);
+    const item = /^(?:-|\d+\.) /.test(view.state.doc.line(i).text);
+    assert.equal(pressReturn(view, { shiftKey: true }), item, "Shift+Enter line " + i);
+    if (item) {
+      assert.ok(view.contentDOM.querySelector(".paperlive-list-continuation"));
+      assert.ok(require("@codemirror/commands").undo(view));
+    }
   }
   view.dispatch({ selection: { anchor: doc.length } });
   for (const key of ["ctrlKey", "metaKey", "altKey", "isComposing"]) {

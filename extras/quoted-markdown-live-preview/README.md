@@ -22,6 +22,9 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 引用的正文中按 Enter | 在同层引用内另起一段，分隔行保留对应数量的 `>` |
 | 引用的正文中按 Shift+Enter | 直接续写下一行，自动保留原有引用前缀。新行和自动折行都与正文左侧对齐 |
 | 在普通列表中按 Enter 后输入拼音 | 新条目的正文从光标处开始，输入期间圆点和编号保持原位。多位编号向左延伸，正文起点不变 |
+| 普通列表中按 Shift+Enter | 在当前项里换行，正文保持对齐。再按 Enter 添加同级条目，空续行会直接变成新条目 |
+| 在列表续行开头按退格 | 一次合并换行和缩进，保留原有的词间空格 |
+| 在同段两行文字之间用行末双空格强制换行 | 实时阅览中显示浅色 ↓。复制时只包含原文 |
 | 引用的列表中按 Enter | 在同一层继续编号或添加圆点，保留原来的空格或 Tab 缩进。空条目会退一层，最外层退出列表并保留引用 |
 | 引用的列表中按 Shift+Enter | 同一项内换行，和该项正文对齐。续行开头按退格可合并到上一行 |
 | 在长引用中按 ↑ / ↓ | 按屏幕上的行逐行移动。回到行首时，光标落在引用符、圆点或编号之后 |
@@ -76,7 +79,7 @@ When the backticks are hidden, Chinese punctuation following inline code stays w
 
 单反引号收起后，紧跟行内代码的中文逗号、顿号、句号等会和代码的最后一个字一起换行。长代码仍可折行，复制时保留原始 Markdown。
 
-With Paperlive, ordinary list markers stay in place during IME composition. The plugin reserves space for extra digits so that the text stays aligned when numbering reaches 10.
+With Paperlive, ordinary list markers stay in place during IME composition. The plugin reserves space for extra digits so that the text stays aligned when numbering reaches 10. Within an item, Shift+Enter adds an aligned continuation. Enter on that line adds a sibling. Backspace at its start rejoins the text. A faint arrow marks two trailing spaces that force a line break in the same paragraph.
 
 In a quoted list, Enter creates a sibling item and Shift+Enter continues the same item. Both preserve tab and space indentation. Press Enter on an empty item to move up one level. Numbering in the preview follows the first number of the list. Moving the caret to a number reveals its source. Inserting an item leaves the source of later items untouched.
 
@@ -90,7 +93,7 @@ Place `[toc]` on its own line to display a table of contents in both views. Link
 
 Live Preview displays grouped numeric HTTP and HTTPS references as a compact list of numbers. Click a number to edit its Markdown. Cmd-click or Ctrl-click to follow the link.
 
-正文换行只在实时阅览中生效。空引用行上的 Enter、输入法选字、引用外的列表、提示块、代码块和普通表格沿用 Obsidian 的按键行为。
+正文换行只在实时阅览中生效。空引用行和普通列表首行上的 Enter、输入法选字、任务列表、提示块、代码块和普通表格沿用 Obsidian 的按键行为。
 
 引用里的编号列表从首项开始顺序显示。在中间插入一项时，插件只写入新条目，后续条目的 Markdown 保持原样。把光标移到编号上可以查看或修改原始数字。引用里的代码框和表格结束后，续段保留所在列表的缩进。
 
