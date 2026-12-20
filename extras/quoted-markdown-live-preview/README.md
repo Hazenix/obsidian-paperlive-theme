@@ -49,9 +49,9 @@ Pressing Enter at the start of a line keeps the preceding line break. Backspace 
 
 阅读视图保留段落和列表项中文字之间的连续空格，包括粗体和行内代码旁的空格。换行数量和复制出的文本保持原样。
 
-在浅色模式下，阅读视图和引用里的 Python 代码沿用实时阅览的变量、布尔值和内置函数配色。插件会区分直接调用的内置函数和点号后的同名方法，复制时保留原代码。
+在浅色模式下，阅读视图和引用里的 Python 代码沿用实时阅览的变量、布尔值和内置函数配色。插件会区分直接调用的内置函数和点号后的同名方法，也会给装饰器、格式说明和实例参数单独着色。整块渲染时，未闭合的三引号会延续到块尾。复制时保留原代码。
 
-In light mode, Python blocks in Reading View and quotes use the Live Preview colors for variables, booleans and builtins. Calls to builtins and methods with the same name are highlighted separately. Copying preserves the code.
+In light mode, Python blocks in Reading View and quotes use the Live Preview colors for variables, booleans and builtins. Decorators, format specifiers and instance parameters have distinct colors. When a whole block is available, an unfinished triple-quoted string extends to the end of the block. Copying preserves the code.
 
 In wrapped quotes, ↑ and ↓ follow each visual line. At the left edge the caret stays after the quote or list marker. New blank lines in a quote align with the text above.
 

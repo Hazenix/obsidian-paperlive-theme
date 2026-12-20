@@ -1151,7 +1151,90 @@ function codeSections(lines) {
 function markPythonTokens(element) {
   const legacy = /^(?:apply|basestring|buffer|cmp|coerce|execfile|file|intern|long|raw_input|reduce|reload|unichr|unicode|xrange)$/;
   const dot = node => node?.matches?.(".token.punctuation") && node.textContent === ".";
+  // Prism 在装饰器和格式说明中保留了纯文本。只给需要单独着色的部分加标记，
+  // 不重新解析 HTML，也不替换 Prism 的元素。再次处理时跳过已经包裹的部分。
+  function highlightText(node, pattern, classify) {
+    if (node?.nodeType !== 3) return;
+    const doc = node.ownerDocument;
+    let fragment, offset = 0;
+    for (const match of node.data.matchAll(pattern)) {
+      const kind = classify(match);
+      if (!kind) continue;
+      fragment ??= doc.createDocumentFragment();
+      const span = doc.createElement("span");
+      span.dataset.paperlivePython = kind;
+      span.textContent = match[0];
+      fragment.append(node.data.slice(offset, match.index), span);
+      offset = match.index + match[0].length;
+    }
+    if (fragment) {
+      fragment.append(node.data.slice(offset));
+      node.replaceWith(fragment);
+    }
+  }
   for (const code of element.querySelectorAll("pre :is(code, .paperlive-code-row):is(.language-python, .language-py)")) {
+    // 不完整的摘录里，Prism 把未闭合的三引号分成了空字符串和一个孤立引号。
+    // 只在整块高亮时延续到末尾，逐行渲染的引用可能在下一行闭合。
+    const source = code.textContent;
+    if (code.matches("code") && /"""|'''/.test(source)) {
+      for (const token of code.querySelectorAll(":scope > .token.string")) {
+        if (!/^(?:""|'')$/.test(token.textContent) ||
+            !token.nextSibling?.data?.startsWith(token.textContent[0])) continue;
+        const tail = code.ownerDocument.createElement("span");
+        tail.dataset.paperlivePython = "string-tail";
+        while (token.nextSibling) tail.append(token.nextSibling);
+        code.append(tail);
+        break;
+      }
+    }
+    if (/\b(?:self|cls)\b|[!?\x60]/.test(source)) {
+      for (const node of [...code.childNodes]) {
+        highlightText(node, /(?<![\p{L}\p{N}_.])(?:self|cls)(?![\p{L}\p{N}_])|[!?\x60]/gu, match => {
+          if (match[0] === "!") return "symbol";
+          if (match[0] === "?") return "error";
+          if (match[0] === "\x60") return "punctuation";
+          return !match.index && dot(node.previousSibling) ? null : "receiver";
+        });
+      }
+    }
+    for (const decorator of code.querySelectorAll(".token.decorator")) {
+      highlightText(decorator.firstChild, /^@[\p{L}\p{N}_]+/gu, () => "decorator");
+    }
+    for (const spec of code.querySelectorAll(".token.format-spec")) {
+      // 切片里的冒号也会被 Prism 识别成格式说明。
+      for (const node of [...spec.childNodes]) {
+        highlightText(node, /\d*\.\d+|[1-9]\d*|0|%|\]/g, match => {
+          if (match[0] === "%") return "symbol";
+          if (match[0] === "]" || (match[0] === "0" && /\d/.test(node.data[match.index + 1]))) return "punctuation";
+          return "number";
+        });
+      }
+    }
+    // 代码摘录和输出日志经常省略前文。只检查顶层标点，字符串、注释、
+    // 插值表达式内部的括号都不参与。逐行处理的引用无法判断跨行配对。
+    const closing = { "(": ")", "[": "]", "{": "}" };
+    const expected = [];
+    const complete = code.matches("code");
+    for (const token of code.querySelectorAll(":scope > .token.punctuation")) {
+      const value = token.textContent;
+      if (value === ".") {
+        // 带单位的小数可能被 Prism 分成整数、点和普通文本。
+        const next = token.nextSibling;
+        if (next?.matches?.(".token.number") || /^\d/.test(next?.data)) {
+          token.dataset.paperlivePython = "number";
+          highlightText(next, /^\d+/g, () => "number");
+        }
+      } else if (complete && closing[value]) expected.push(closing[value]);
+      else if (complete && /^[)\]}]$/.test(value)) {
+        if (expected.at(-1) === value) expected.pop();
+        else token.dataset.paperlivePython = "error";
+      }
+    }
+    if (/\b0\d/.test(source)) {
+      for (const number of code.querySelectorAll(":scope > .token.number")) {
+        if (/^0\d+$/.test(number.textContent)) highlightText(number.firstChild, /^0+(?=\d)/g, () => "error");
+      }
+    }
     for (const token of code.querySelectorAll(".token.keyword, .token.builtin")) {
       if (dot(token.previousSibling) || legacy.test(token.textContent)) {
         token.dataset.paperlivePython = "property";
@@ -1160,7 +1243,7 @@ function markPythonTokens(element) {
       }
     }
     // Ellipsis 在 Prism 中是三个独立的点。只匹配相邻节点，跳过字符串和注释。
-    if (!code.textContent.includes("...")) continue;
+    if (!source.includes("...")) continue;
     for (const first of code.querySelectorAll(".token.punctuation")) {
       if (!dot(first) || first.dataset.paperlivePython === "operator") continue;
       const second = first.nextSibling;

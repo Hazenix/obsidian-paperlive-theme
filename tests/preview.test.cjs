@@ -288,12 +288,12 @@ if (localNotes?.length) test("existing quotes split, rejoin and keep structural 
 if (localNotes?.length) test("existing Python blocks distinguish builtins from methods without changing Prism or copied text", async t => {
   const prism = require("prismjs");
   require("prismjs/components/prism-python");
-  let functions = 0, methods = 0, ellipses = 0;
+  let blocks = 0, functions = 0, methods = 0, ellipses = 0, accents = 0;
   for (const path of localNotes) {
     for (const block of markdown.parse(readFileSync(path, "utf8"), {})) {
       const language = block.info.trim().split(/\s+/, 1)[0].toLowerCase();
-      if (block.type !== "fence" || !/^(py|python)$/.test(language) ||
-          !/\b(?:print|exec)\b|\.\.\./.test(block.content)) continue;
+      if (block.type !== "fence" || !/^(py|python)$/.test(language) || !block.content.trim()) continue;
+      blocks++;
       const root = document.createElement("div");
       const code = root.appendChild(document.createElement("pre")).appendChild(document.createElement("code"));
       code.className = "language-" + language;
@@ -303,9 +303,24 @@ if (localNotes?.length) test("existing Python blocks distinguish builtins from m
       const classes = tokens.map(token => token.className);
       const context = { getSectionInfo: () => null };
       await plugin.process(root, context);
+      const highlighted = code.innerHTML;
       await plugin.process(root, context);
+      assert.ok(code.innerHTML === highlighted, "Reprocessing Python must preserve existing highlights");
       assert.ok(code.textContent === block.content);
       assert.ok(tokens.every((token, i) => code.contains(token) && token.className === classes[i]));
+      for (const span of code.querySelectorAll("span[data-paperlive-python]:not(.token)")) {
+        assert.ok(!span.closest(".token.string, .token.comment, .token.triple-quoted-string"));
+        const kind = span.dataset.paperlivePython;
+        if (kind === "receiver") assert.ok(/^(self|cls)$/.test(span.textContent));
+        if (kind === "decorator") assert.ok(span.closest(".token.decorator") && span.textContent.startsWith("@"));
+        if (kind === "number") assert.ok(/^\d*\.?\d+$/.test(span.textContent));
+        if (kind === "symbol") assert.ok(/^[!%]$/.test(span.textContent));
+        if (kind === "string-tail") {
+          assert.ok(/^["']/.test(span.textContent));
+          assert.ok(span.previousSibling.classList.contains("string") && span.nextSibling === null);
+        }
+        accents++;
+      }
       for (const token of tokens) {
         if (!token.matches(".keyword, .builtin") || !/^(print|exec)$/.test(token.textContent)) continue;
         if (token.previousSibling?.textContent === ".") {
@@ -326,7 +341,8 @@ if (localNotes?.length) test("existing Python blocks distinguish builtins from m
       ellipses += dots.length / 3;
     }
   }
-  t.diagnostic(functions + " builtin references, " + methods + " member references, " + ellipses + " ellipses");
+  t.diagnostic(blocks + " Python blocks, " + accents + " text highlights, " + functions + " builtin references, " +
+    methods + " member references, " + ellipses + " ellipses");
 });
 
 if (localNotes?.length) test("reading keeps repeated spaces from existing paragraphs and list items without duplicating line breaks", async t => {
