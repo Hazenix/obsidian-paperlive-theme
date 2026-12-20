@@ -253,6 +253,11 @@ function hitVisualRow(view, edge, step, goal) {
   const row = view.coordsAtPos(edge, step);
   if (!row || row.bottom <= row.top) return null;
   const x = view.contentDOM.getBoundingClientRect().left + goal;
+  // 段首恰好是行内代码时，坐标查询会把光标送到反引号之后，来回一次
+  // 就展开源码。目标列还在行首时直接保留原始偏移。
+  if (step > 0 && x === row.left && view.state.sliceDoc(edge, edge + 1) === "`") {
+    return { pos: edge, assoc: 1 };
+  }
   const point = { x, y: (row.top + row.bottom) / 2 };
   // 折行处一个偏移对应两行。丢失 assoc 会使反向移动多跳一行。
   return view.posAndSideAtCoords?.(point) ?? { pos: view.posAtCoords(point), assoc: -step };
@@ -286,6 +291,17 @@ function moveUpInsideQuote(view, index, line, cursor) {
   return true;
 }
 
+// 只跳过实时阅览中已经收起的普通围栏。嵌入式图表、折叠区域和其他插件
+// 接管的代码块可能占用同一段 Markdown，但没有可供定位的原生代码行。
+function nativeFence(view, index, line) {
+  const side = index.codeEdges[line.number - 1];
+  if (!side || line.from < view.viewport.from || line.to > view.viewport.to) return 0;
+  const node = view.domAtPos(line.from).node;
+  const row = (node.nodeType === 3 ? node.parentElement : node).closest(".cm-line");
+  const marker = side === 1 ? "HyperMD-codeblock-begin" : "HyperMD-codeblock-end";
+  return row?.classList.contains(marker) && !row.matches(".HyperMD-list-line, .HyperMD-quote") ? side : 0;
+}
+
 function moveAcrossBlock(view, index, down) {
   const { doc, selection } = view.state;
   if (!selection.main.empty || selection.ranges.length !== 1) return false;
@@ -309,25 +325,30 @@ function moveAcrossBlock(view, index, down) {
   const adjacent = blockNeighbor(doc, line.number, step, index.spacing);
   if (!adjacent) return false;
   const fence = index.fences.get(adjacent.number);
+  const code = nativeFence(view, index, adjacent);
   // 段落与列表之间收起了空行。按键命中这段留白时，编辑器可能把列表缩进
   // 也算进目标列。只在跨这段间距时，用目标文字行的中心重新定位。
   const listBoundary = adjacent.number !== line.number + step && (
     (index.body[line.number - 1] && index.textStarts[adjacent.number - 1] && listItem.test(adjacent.text)) ||
     (index.body[adjacent.number - 1] && index.textStarts[line.number - 1] && listItem.test(line.text)));
-  if (!listBoundary && !fence && !index.quotedText[adjacent.number - 1] && !index.quotedItems.has(adjacent.number) &&
+  if (!listBoundary && !code && !fence && !index.quotedText[adjacent.number - 1] && !index.quotedItems.has(adjacent.number) &&
       !nestedTableLinePattern.test(adjacent.text)) return false;
   // 长段落和代码先走完当前行的软折行，才允许进入或离开块。
   const caret = view.coordsAtPos(selection.main.head, selection.main.assoc || step);
   const edge = view.coordsAtPos(down ? line.to : line.from, -step);
   if (!caret || !edge || caret.bottom <= edge.top || caret.top >= edge.bottom) return false;
   // 从内部离开时，下一块也可能是公式或表格。
-  const target = fence?.step === -step ? blockNeighbor(doc, adjacent.number, step, index.spacing) : adjacent;
+  const leaving = code === -step || fence?.step === -step;
+  const target = leaving ? blockNeighbor(doc, adjacent.number, step, index.spacing) : adjacent;
   if (!target) return false;
   const goal = selection.main.goalColumn ?? caret.left - view.contentDOM.getBoundingClientRect().left;
-  if (listBoundary) {
-    const start = index.textStarts[target.number - 1] || target.from;
-    const hit = hitVisualRow(view, down ? start : target.to, step, goal);
-    if (hit?.pos == null || hit.pos < target.from || hit.pos > target.to) return false;
+  const intoCode = (leaving ? nativeFence(view, index, target) : code) === step;
+  if (listBoundary || intoCode) {
+    // 普通代码已经显示在编辑器里。直接定位到首行或末行，保留代码开头的空格和 >。
+    const row = intoCode ? doc.line(target.number + step) : target;
+    const start = index.textStarts[row.number - 1] || row.from;
+    const hit = hitVisualRow(view, down ? start : row.to, step, goal);
+    if (hit?.pos == null || hit.pos < row.from || hit.pos > row.to) return false;
     selectVertical(view, Math.max(start, hit.pos), hit.pos < start ? 1 : hit.assoc, goal);
     return true;
   }
@@ -1080,8 +1101,11 @@ function codeSections(lines) {
     }
     const language = opening?.[3].toLowerCase();
     // Mermaid 等交互块仍由原有处理器接管。
-    const preview = closed && depth && rows.length && !/^(mermaid|dataview(js)?|query|ad-.*|tasks|chart)$/.test(language);
-    sections.set(index, { from, to: offset - 1, lastIndex, rows, language, preview, depth, indent });
+    const code = !frontmatter && closed && lastIndex > index + 1 &&
+      !/^(mermaid|dataview(js)?|query|ad-.*|tasks|chart)$/.test(language);
+    const preview = code && depth > 0;
+    const ordinary = code && /^ {0,3}$/.test(opening[1]);
+    sections.set(index, { from, to: offset - 1, lastIndex, rows, language, preview, ordinary, depth, indent });
     index = lastIndex;
   }
   return sections;
@@ -1654,7 +1678,7 @@ function isDivider(lines, index, frontmatterEnd) {
     !lines[index - 1].trim();
 }
 
-function blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists, frontmatterEnd }) {
+function blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists, frontmatterEnd, codeEdges }) {
   let before = lines[index - 1];
   let after = lines[index + 1];
   if (before == null || after == null) return null;
@@ -1686,6 +1710,9 @@ function blockSpace(lines, index, { inCallout, lists, besideListTable, outerList
   else if (!depth && !inList && (isDivider(lines, index - 1, frontmatterEnd) ||
     isDivider(lines, index + 1, frontmatterEnd))) kind = "rule";
   else if (headingStart.test(before) || headingStart.test(after)) kind = "heading";
+  // 在代码后的段首按 Enter 会在原有间距后插入空段和新的段间距。
+  // 即使相邻正文暂时为空，也要保留原来的间距，让退格能合并新段。
+  else if (!depth && (codeEdges[index - 1] === -1 || codeEdges[index + 1] === 1)) kind = "code";
   else if (inList) {
     // 列表中引用框的外边距是 1rem，框内段落与列表续段都是 0.5rem。
     kind = !depth && (quoteMarker.test(before) || quoteMarker.test(after)) ? "list-quote" : "list";
@@ -1890,7 +1917,7 @@ function handleReturn(event, view, field) {
   }
   // 原本紧接着另一块时，末尾的换行属于下一块。不要把用户新建的空段一起收起。
   if (!event.shiftKey && !prefix && to === line.to && line.number < state.doc.lines &&
-      startsBlock(state.doc.line(line.number + 1).text)) {
+      (startsBlock(state.doc.line(line.number + 1).text) || index.codeEdges[line.number] === 1)) {
     effects.push(softReturn.of(from + insert.length));
   }
   view.dispatch({
@@ -2141,6 +2168,13 @@ function indexDocument(doc, plugin, notePath, softReturns) {
     fences.set(block.lastIndex + 1, { step: -1, prefix });
   }
   const sections = codeSections(lines);
+  // 与正文不同，围栏旁的 Markdown 空行只提供块间距。保留块内空行的光标落点。
+  const codeEdges = new Int8Array(lines.length);
+  for (const [first, section] of sections) {
+    if (!section.ordinary) continue;
+    codeEdges[first] = 1;
+    codeEdges[section.lastIndex] = -1;
+  }
   const frontmatterEnd = sections.get(0)?.lastIndex;
   const blocks = indexBlocks(lines, sections);
   const formulas = findMath(text, sections);
@@ -2263,7 +2297,8 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         lastSeparator = index;
         continue;
       }
-      if (!line && body[index - 1] && index + 1 < lines.length && isBodyLine(lines[index + 1]) && canSpace) {
+      if (!line && body[index - 1] && index + 1 < lines.length && codeEdges[index + 1] !== 1 &&
+          isBodyLine(lines[index + 1]) && canSpace) {
         // 每对换行只合并一次。其余空行可以正常输入，退格和左右键一次跨过完整的分隔符。
         body[index] = 0;
         boundaries.push(textBoundary(lines[index - 1], lines[index + 1], from - 1, from + 1));
@@ -2275,7 +2310,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
         // 列表的段落分隔行可能只含制表符，表格上下另有独立间距。
         nextListTable = canSpace && !line.trim() ? listTableAt(index + 1) : null;
         const besideListTable = !line.trim() && (nextListTable !== null || afterListTable === index);
-        const space = canSpace && blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists, frontmatterEnd });
+        const space = canSpace && blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists, frontmatterEnd, codeEdges });
         if (space) {
           decorations.push(space.range(from, from + line.length));
           spacing.add(index + 1);
@@ -2402,7 +2437,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   }
   return {
     decorations: Decoration.set(decorations, true), boundaries: Decoration.set(boundaries),
-    outer: Decoration.set(outer, true), body, textStarts, quotedText, quotedItems, linkLines, softReturns, fences, spacing, headers,
+    outer: Decoration.set(outer, true), body, textStarts, quotedText, quotedItems, linkLines, softReturns, fences, codeEdges, spacing, headers,
     notePath, ambiguous: [...ambiguous],
     breakSignature: notePath && ambiguous.size ? layoutFingerprint(text) : null,
   };

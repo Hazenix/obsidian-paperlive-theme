@@ -1106,6 +1106,80 @@ if (localNotes?.length) test("split quote prefixes and inline generic types keep
   t.skip("No quoted list with an underlined generic type found");
 });
 
+if (localNotes?.length) test("vertical arrows cross ordinary code fences without stopping on separators", async t => {
+  const pairs = new Map();
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    const lines = text.split("\n");
+    const blocks = markdown.parse(text, {}).filter(token => token.map && token.level === 0);
+    const kind = token => {
+      const [from, end] = token.map;
+      if (token.type === "fence" && end - from >= 3 && end - from < 18 &&
+          /^(?:py|python|java|bash|text|sh|sql)?$/.test(token.info.trim()) && lines[end - 1] === token.markup) return "code";
+      if (token.type === "paragraph_open" && end === from + 1 && /^\p{L}/u.test(lines[from])) return "paragraph";
+    };
+    for (let i = 1; i < blocks.length; i++) {
+      const left = blocks[i - 1], right = blocks[i];
+      const a = kind(left), b = kind(right);
+      if (!a || !b || (a !== "code" && b !== "code")) continue;
+      const boundary = left.map[1], begin = left.map[0];
+      if (right.map[0] !== boundary + 1 || lines[boundary] !== "") continue;
+      const name = a + " to " + b;
+      if (!pairs.has(name)) pairs.set(name, {
+        a, b, gap: boundary - begin + 1, source: lines.slice(begin, right.map[1]).join("\n"),
+      });
+    }
+    if (pairs.size === 3) break;
+  }
+  if (!pairs.size) return t.skip("No ordinary code blocks with adjacent paragraphs or code");
+  for (const [name, { a, b, gap, source }] of pairs) await t.test(name, t => {
+    const view = mountEditor(t, source);
+    const { doc } = view.state;
+    const index = view.state.field(plugin.previewField).index;
+    assert.ok(index.spacing.has(gap));
+    const left = gap - (a === "code" ? 2 : 1), right = gap + (b === "code" ? 2 : 1);
+    const line = () => doc.lineAt(view.state.selection.main.head).number;
+    const press = (key, options) => !view.contentDOM.dispatchEvent(new document.defaultView.KeyboardEvent(
+      "keydown", { key, bubbles: true, cancelable: true, ...options }));
+    // 宿主在普通围栏行上添加这些类。嵌入式图表不提供这些文本行。
+    const markers = [];
+    const mark = (number, side) => markers.push(Decoration.line({
+      class: "HyperMD-codeblock HyperMD-codeblock-" + side,
+    }).range(doc.line(number).from));
+    view.coordsAtPos = pos => {
+      const top = doc.lineAt(pos).number * 23;
+      return { left: 20, top, bottom: top + 22 };
+    };
+    view.posAndSideAtCoords = ({ y }) => ({ pos: doc.line(Math.floor(y / 23)).from, assoc: 1 });
+    view.dispatch({ selection: { anchor: doc.line(left).from } });
+    if (a === "code") assert.ok(!pressReturn(view));
+    assert.ok(!press("ArrowDown"));
+    if (a === "code") mark(gap - 1, "end");
+    if (b === "code") mark(gap + 1, "begin");
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorView.decorations.of(Decoration.set(markers))) });
+    assert.ok(!press("ArrowDown", { shiftKey: true }));
+    assert.ok(!press("ArrowDown", { isComposing: true }));
+    assert.ok(press("ArrowDown"));
+    assert.equal(line(), right);
+    assert.ok(press("ArrowUp"));
+    assert.equal(line(), left);
+    assert.ok(view.state.doc.toString() === source);
+    if (b === "paragraph") {
+      const { deleteCharBackward } = require("@codemirror/commands");
+      for (const shiftKey of [false, true]) {
+        view.dispatch({ selection: { anchor: doc.line(right).from } });
+        assert.ok(pressReturn(view, { shiftKey }));
+        const breaks = view.state.field(plugin.previewField).index.spacing;
+        assert.ok(breaks.has(gap));
+        assert.ok(!breaks.has(right));
+        assert.equal(breaks.has(right + 1), !shiftKey);
+        assert.ok(deleteCharBackward(view));
+        assert.ok(view.state.doc.toString() === source);
+      }
+    }
+  });
+});
+
 if (localNotes?.length) test("vertical arrows enter visible equations and quoted code in existing notes", async t => {
   const samples = new Map();
   for (const path of localNotes) {

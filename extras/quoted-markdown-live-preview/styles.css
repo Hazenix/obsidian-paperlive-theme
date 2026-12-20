@@ -473,6 +473,7 @@
 }
 
 /* Typora 的代码框与相邻段落相距 15px。已有间距时复用该行，避免再叠加一层。 */
+.markdown-source-view.mod-cm6.is-live-preview .paperlive-space-code,
 .markdown-source-view.mod-cm6.is-live-preview .paperlive-block-space:has(+ .paperlive-quote-code),
 .markdown-source-view.mod-cm6.is-live-preview .paperlive-quote-code + .paperlive-block-space {
   height: 15px;
