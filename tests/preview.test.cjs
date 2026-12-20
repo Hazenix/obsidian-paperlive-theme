@@ -595,6 +595,32 @@ if (localNotes?.length) test("existing images, code and rules keep one gap and a
   });
 });
 
+if (localNotes?.length) test("existing paragraphs retain one caret stop around an empty paragraph containing spaces", t => {
+  let count = 0;
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    if (!/\n\n {1,3}\n {0,3}\n/.test(text)) continue;
+    const lines = text.split("\n");
+    const blocks = markdown.parse(text, {}).filter(token => token.level === 0 && token.map);
+    const state = editor(text);
+    const { spacing } = state.field(plugin.previewField).index;
+    for (let i = 1; i < blocks.length; i++) {
+      const first = blocks[i - 1].map[1];
+      if (blocks[i].map[0] !== first + 3 || lines[first] || !/^ {1,3}$/.test(lines[first + 1]) ||
+          !/^ {0,3}$/.test(lines[first + 2])) continue;
+      assert.ok(spacing.has(first + 1) && !spacing.has(first + 2) && spacing.has(first + 3));
+      const line = state.doc.line(first + 2);
+      const active = state.update({ selection: { anchor: line.to } }).state;
+      active.facet(EditorView.decorations)[0].between(line.from, line.to, (from, to, value) => {
+        assert.ok(!value.spec.block);
+      });
+      assert.ok(active.doc === state.doc);
+      count++;
+    }
+  }
+  t.diagnostic(count + " empty paragraphs with residual spaces");
+});
+
 if (localNotes?.length) test("pipes in existing code spans stay editable while open-sided tables keep their own margins", t => {
   let code = 0, tables = 0;
   for (const path of localNotes) {
@@ -1236,6 +1262,51 @@ if (localNotes?.length) test("quoted list paragraphs retain their parent after a
   }
   if (!found.size) return t.skip("No quoted list paragraphs following a block");
   t.diagnostic(Array.from(found).join(", "));
+});
+
+if (localNotes?.length) test("a fence on the bullet line ends before the next editable quote", async t => {
+  const { deleteCharBackward } = require("@codemirror/commands");
+  let blocks = 0, quotes = 0;
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    const marker = /^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+(?:\x60{3,}|~{3,})/m;
+    if (!marker.test(text)) continue;
+    const lines = text.split("\n");
+    const tokens = markdown.parse(text, {});
+    const index = editor(text).field(plugin.previewField).index;
+    for (const token of tokens) {
+      if (token.type !== "fence" || !token.level || !marker.test(lines[token.map[0]])) continue;
+      const [first, end] = token.map;
+      blocks++;
+      for (let row = first; row < end; row++) {
+        assert.ok(!index.body[row] && !index.quotedText[row] && !index.spacing.has(row + 1));
+      }
+      if (lines[end] !== "" || !/^> \*\*/.test(lines[end + 1]) || lines[end + 2] !== "") continue;
+      assert.ok(index.spacing.has(end + 1) && index.spacing.has(end + 3));
+      assert.equal(index.quotedText[end + 1], 2);
+      // 保留父列表和下一条目的原文，单独截取引用会漏掉围栏向后吞行的问题。
+      const parent = tokens.find(part => part.level === 0 && part.map && part.map[0] <= first && part.map[1] > first);
+      const start = parent.map[0];
+      const source = lines.slice(start, end + 4).join("\n");
+      await t.test("following quote " + ++quotes, t => {
+        const view = mountEditor(t, source);
+        const doc = view.state.doc;
+        view.dispatch({ selection: { anchor: doc.line(first - start + 2).to } });
+        assert.ok(!pressReturn(view) && !pressReturn(view, { shiftKey: true }));
+        const anchor = doc.line(end - start + 2).to;
+        for (const shiftKey of [false, true]) {
+          view.dispatch({ selection: { anchor } });
+          assert.ok(pressReturn(view, { shiftKey }));
+          const insert = shiftKey ? "\n> " : "\n>\n> ";
+          assert.ok(view.state.doc.toString() === source.slice(0, anchor) + insert + source.slice(anchor));
+          assert.ok(deleteCharBackward(view));
+          assert.ok(view.state.doc.toString() === source);
+          assert.equal(view.state.selection.main.head, anchor);
+        }
+      });
+    }
+  }
+  t.diagnostic(blocks + " list fences, " + quotes + " following quotes");
 });
 
 if (localNotes?.length) test("quoted code follows the parent list and quote depth in existing notes", t => {

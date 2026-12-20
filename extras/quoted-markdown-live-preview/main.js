@@ -1095,8 +1095,16 @@ function codeSections(lines) {
       continue;
     }
     const frontmatter = index === 0 && /^---[ \t]*$/.test(line);
-    const opening = /^([ \t]*(?:>[ \t]*)*)(`{3,}|~{3,})[ \t]*([^\s]*)/.exec(line);
+    // 围栏可以紧接在列表标记后。未闭合时只读到该条目的末尾，
+    // 否则结束围栏会被反认成开头，后面的引用、公式和空行都会丢失。
+    const item = listIndent && indentWidth < listIndent + 4 &&
+      /^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]{1,4}(?=\x60{3,}|~{3,})/.exec(line);
+    const itemWidth = item ? indentColumns(item[0].replace(/\S/g, " ")) : 0;
+    const fenceLine = item ? line.slice(item[0].length) : line;
+    const opening = /^([ \t]*(?:>[ \t]*)*)(\x60{3,}|~{3,})[ \t]*(\S*)/.exec(fenceLine);
     if (!frontmatter && !opening) continue;
+    // 反引号围栏的语言说明中不能再出现反引号。
+    if (opening?.[2][0] === "\x60" && fenceLine.includes("\x60", opening[1].length + opening[2].length)) continue;
     const depth = frontmatter ? 0 : opening[1].split(">").length - 1;
     const indent = depth ? /^ */.exec(opening[1].replace(quotePrefix(depth), ""))[0].length : 0;
     const prefix = quotePrefix(depth, indent);
@@ -1106,6 +1114,7 @@ function codeSections(lines) {
     let lastIndex = index;
     let closed = false;
     for (let next = index + 1; next < lines.length; next++) {
+      if (itemWidth && lines[next].trim() && indentColumns(lines[next]) < itemWidth) break;
       const marker = prefix.exec(lines[next]);
       if (!marker) break;
       const body = lines[next].slice(marker[0].length);
@@ -1127,8 +1136,11 @@ function codeSections(lines) {
     const code = !frontmatter && closed && lastIndex > index + 1 &&
       !/^(mermaid|dataview(js)?|query|ad-.*|tasks|chart)$/.test(language);
     const preview = code && depth > 0;
-    const ordinary = code && /^ {0,3}$/.test(opening[1]);
-    sections.set(index, { from, to: offset - 1, lastIndex, rows, language, preview, ordinary, depth, indent });
+    const ordinary = code && !item && /^ {0,3}$/.test(opening[1]);
+    sections.set(index, {
+      from, to: offset - 1, lastIndex, rows, language, preview, ordinary, depth, indent,
+      fenced: !frontmatter && !depth && closed,
+    });
     index = lastIndex;
   }
   return sections;
@@ -1676,8 +1688,11 @@ function spaceDecoration(kind, depth, lists) {
   return blockSpaces.get(key);
 }
 
+// 仅识别独占一行的结构标签和注释。内容、属性和 Obsidian 提示块仍由宿主解析。
+const htmlBoundary = /^ {0,3}(?:<!--.*-->|<summary>.*<\/summary>|<\/?(?:tip|summary)(?:\s[^>]*)?>|<\/(?:table|details|figure|section|aside|div)>|<a)\s*$/i;
+
 function startsBlock(text) {
-  return headingStart.test(text) || listItem.test(text) || quoteMarker.test(text);
+  return headingStart.test(text) || listItem.test(text) || quoteMarker.test(text) || htmlBoundary.test(text);
 }
 
 const imageMarkup = /!(?:\[\[[^\]]+\]\]|\[(?:\\.|[^\[\]\\]|\[[^\[\]]*\])*\]\((?:\\.|[^()\\]|\([^()]*\))+\))/;
@@ -1711,15 +1726,15 @@ function imageEdge(lines, row, first) {
 }
 
 // 分隔行有一行或两行时，按同一套优先级确定两端块所需的间距。
-function outerGap(lines, left, right, { codeEdges, indentedEdges, frontmatterEnd }) {
+function outerGap(lines, left, right, { codeEdges, indentedEdges, frontmatterEnd, embedEdges }) {
   const before = lines[left], after = lines[right];
   if (isTableEdge(lines, left, false) || isTableEdge(lines, right, true)) return "table";
   if (isDivider(lines, left, frontmatterEnd) || isDivider(lines, right, frontmatterEnd)) return "rule";
   if (headingStart.test(before) || headingStart.test(after)) return "heading";
   if (codeEdges[left] === -1 || codeEdges[right] === 1 || indentedEdges.has(left) || indentedEdges.has(right)) return "code";
-  if (imageEdge(lines, left, false) || imageEdge(lines, right, true)) return "paragraph";
-  // 只处理独占一行的结束标签之后的空白。标签内的缩进和提示块内容仍由宿主处理。
-  if (/^ {0,3}<\/(?:table|details|figure|section|aside|div|tip)>\s*$/i.test(before)) return "paragraph";
+  if (embedEdges.has(left) || embedEdges.has(right) ||
+      imageEdge(lines, left, false) || imageEdge(lines, right, true)) return "paragraph";
+  if (htmlBoundary.test(before) || htmlBoundary.test(after)) return "paragraph";
   return null;
 }
 
@@ -1788,6 +1803,7 @@ function blockSpace(lines, index, { inCallout, lists, besideListTable, outerList
   const inList = outerLists.length > 0 && !inCallout && (lists > 0 ||
     (before.trim() && after.trim() && indentColumns(before) < codeIndent && nextIndent < codeIndent &&
       (nextIndent >= outerLists[0] || listItem.test(after))));
+  let besideEmptyParagraph = false;
   if (depth) {
     if (inCallout || line.replace(quoteMarker, "").trim() ||
         quoteDepth(before) < depth || quoteDepth(after) < depth) return null;
@@ -1797,14 +1813,21 @@ function blockSpace(lines, index, { inCallout, lists, besideListTable, outerList
     if (line.endsWith(" ") && !after && lines[index + 1].endsWith(">")) return null;
   } else {
     if (!before.trim() && !after.trim()) return null;
-    if (line && !besideListTable && !inList) {
-      if (!/^ {1,3}$/.test(line) || !before.trim() || !after.trim()) return null;
-      if (!startsBlock(before) && !startsBlock(after)) return null;
+    // 空段里偶尔会残留一两个空格。保留中间一行给光标，两侧仍按相邻块留白。
+    if (!before.trim() || !after.trim()) {
+      const step = before.trim() ? 1 : -1;
+      besideEmptyParagraph = /^ {1,3}$/.test(lines[index + step]) && /^ {0,3}$/.test(lines[index + 2 * step]) &&
+        Boolean(lines[index + 3 * step]?.trim());
+      if (line && !besideListTable && !inList && !besideEmptyParagraph) return null;
     }
   }
   if (!depth && !inList && !besideListTable) {
     const outer = outerGap(lines, index - 1, index + 1, edges);
     if (outer) return spaceDecoration(outer, depth, lists);
+    // 从其他编辑器粘贴的分隔行可能只有空格。按块间距显示，移入时仍能编辑原空格。
+    if (besideEmptyParagraph || (line && isBodyLine(before) && isBodyLine(after))) {
+      return spaceDecoration("paragraph", depth, lists);
+    }
   }
   let kind = "paragraph";
   if (besideListTable) kind = "list-table";
@@ -1929,11 +1952,17 @@ function textBoundary(before, after, from, to) {
 }
 
 // 双链的别名分隔符不属于表格。只放行能确定是行内格式的 HTML。
-function isBodyLine(line) {
+function isBodyLine(line, allowIndent = false) {
   if (!line) return true;
+  // 顶层段落允许少量前导空格。列表续行、标签属性和四列缩进代码不参与。
+  if (allowIndent && /^[ \u00a0]{1,3}(?=\p{L})(?![\w:-]+\s*=)/u.test(line)) line = line.trimStart();
   if (/^(?:\s|>|#{1,6}(?:\s|$)|[-+*](?:\s|$)|\d+[.)](?:\s|$)|\$\$|\\\[|\\\]|!\[|\[.+?\]:)/.test(line)) return false;
   if (line.startsWith("<") && !leadingUnderline.test(line)) return false;
-  if (line.includes("|") && cellPipes(line.replace(linkLiterals, "")).length) return false;
+  if (line.includes("|")) {
+    // 模型特殊标记和单独一行的转义公式中也有竖线。这里只判定段落，不改变转义含义。
+    if (/^\\\\\(.+\\\\\)\s*$/.test(line)) return true;
+    if (cellPipes(line.replace(linkLiterals, "").replace(/<\|[\w.-]+\|>/g, "")).length) return false;
+  }
   return !/^(?:[-=_*]\s*){3,}$/.test(line);
 }
 
@@ -2020,7 +2049,8 @@ function handleReturn(event, view, field) {
   // 原本紧接着另一块时，末尾的换行属于下一块。不要把用户新建的空段一起收起。
   if (!event.shiftKey && !prefix && to === line.to && line.number < state.doc.lines) {
     const next = state.doc.line(line.number + 1).text;
-    if (startsBlock(next) || imageParagraph.test(next) || tableRow.test(next) || index.codeEdges[line.number] === 1) {
+    if (startsBlock(next) || imageParagraph.test(next) || tableRow.test(next) ||
+        /^ {0,3}(?:\x60{3,}|~{3,})/.test(next)) {
       effects.push(softReturn.of(from + insert.length));
     }
   }
@@ -2274,6 +2304,8 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
   const sections = codeSections(lines);
   // 与正文不同，围栏旁的 Markdown 空行只提供块间距。保留块内空行的光标落点。
   const codeEdges = new Int8Array(lines.length);
+  // 列表内的围栏、图表和跨行图片只提供外部间距，不能按普通代码行跳转。
+  const embedEdges = new Set();
   // 单行缩进代码同时是首尾行，本身可编辑，不能像围栏一样跳过。
   const indentedEdges = new Set();
   for (const [first, section] of sections) {
@@ -2281,11 +2313,17 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
       indentedEdges.add(first);
       indentedEdges.add(section.lastIndex);
     }
-    if (!section.ordinary) continue;
+    if (!section.ordinary) {
+      if (section.fenced) {
+        embedEdges.add(first);
+        embedEdges.add(section.lastIndex);
+      }
+      continue;
+    }
     codeEdges[first] = 1;
     codeEdges[section.lastIndex] = -1;
   }
-  const edges = { frontmatterEnd: sections.get(0)?.lastIndex, codeEdges, indentedEdges };
+  const edges = { frontmatterEnd: sections.get(0)?.lastIndex, codeEdges, indentedEdges, embedEdges };
   const blocks = indexBlocks(lines, sections);
   const formulas = findMath(text, sections);
   let formulaIndex = 0;
@@ -2377,7 +2415,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
       start = math.to + 1;
       continue;
     }
-    body[index] = Number(isBodyLine(line));
+    body[index] = Number(isBodyLine(line, !outerLists.length));
     if (item && item.lead.endsWith(" ")) {
       const bodyText = content.slice(item.width);
       if (isBodyLine(bodyText) && !/^(?:\[[^\]]?\](?:\s|$)|\x60{3}|~{3})/.test(bodyText)) {
@@ -2418,14 +2456,14 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
         lastSeparator = index;
         continue;
       }
-      if (!line && body[index - 1] && index + 1 < lines.length && codeEdges[index + 1] !== 1 &&
-          isBodyLine(lines[index + 1]) && canSpace) {
+      if (!line && body[index - 1] && index + 1 < lines.length && !sections.has(index + 1) &&
+          isBodyLine(lines[index + 1], !outerLists.length) && canSpace) {
         // 已有段落之间的两个空行和一个空行呈现相同的间距。Shift+Enter
         // 新增的行始终可以落笔，不合并文末空行或块级语法旁的空行。
         // 在分隔符任一侧再按 Enter 时，用原来的位置区分新、旧两段间距。
         const after = lines[index + 2];
         const pairedParagraph = lines[index + 1] === "" && after !== undefined && !softReturns.has(start) &&
-          !sections.has(index + 2) && !blocks.has(index + 2) && isBodyLine(after) &&
+          !sections.has(index + 2) && !blocks.has(index + 2) && isBodyLine(after, !outerLists.length) &&
           (after !== "" || previousPairs?.has(from) || softReturns.has(start + 1));
         const end = pairedParagraph ? start : from;
         const following = pairedParagraph ? after : lines[index + 1];
@@ -2514,6 +2552,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
             block: true, reveal: "image", widget: new MultilineImageWidget(image),
           }).range(from, image.to));
           index = image.next - 1;
+          embedEdges.add(index);
           start = image.to + 1;
           continue;
         }

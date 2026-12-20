@@ -85,6 +85,10 @@ One or two blank lines between a heading and ordinary text form one heading gap.
 
 One or two blank lines next to images, fenced code, tables and horizontal rules form a single gap. Arrow keys skip the gap while blank lines inside code remain editable. Tables may omit the outer pipes. A pipe inside inline code does not prevent a paragraph break.
 
+代码围栏可以紧跟列表标记。代码结束后的引用可以正常分段，代码内的回车仍由 Obsidian 处理。跨行图片说明和图表外侧的空行按段间距显示。空段里残留少量空格时，光标仍可以停在该段并编辑这些空格。
+
+Code fences can start on the same line as a list marker. Quotes following the fence support paragraph breaks, and Obsidian handles Enter inside the code. Multiline images and diagrams keep their surrounding paragraph spacing. An empty paragraph containing a few spaces remains editable.
+
 空行之后或文档开头的四列缩进代码会按整块排版。编辑器只收起开头的四列缩进，额外的缩进和代码内部空行照常显示。用左箭头移入行首可以编辑缩进。列表续行保留原来的层级。
 
 Indented code at the top level uses the same layout as fenced code. Only the four columns that mark the block are folded. Move left into the prefix to edit it. Extra indentation, blank lines inside code and list continuations are preserved.
