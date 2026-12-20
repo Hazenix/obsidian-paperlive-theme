@@ -762,6 +762,74 @@ if (localNotes?.length) test("Enter at a line start keeps the original line brea
   });
 });
 
+if (localNotes?.length) test("Enter before an existing line break leaves a writable paragraph on both sides of undo", async t => {
+  const { cursorCharBackward, cursorCharForward, deleteCharBackward, undo, redo } = require("@codemirror/commands");
+  const examples = new Map();
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    const lines = text.split("\n");
+    for (const part of markdown.parse(text, {})) {
+      if (part.type !== "inline" || part.level !== 1 || !part.map) continue;
+      const [start, end] = part.map;
+      for (let i = start; i + 1 < end; i++) {
+        if (!lines.slice(i, i + 2).every(line => /^\p{L}/u.test(line) && !line.includes("|"))) continue;
+        const kind = lines[i].endsWith("  ") ? "hard break" : "soft break";
+        if (!examples.has(kind)) examples.set(kind, [lines[i], lines[i + 1]]);
+      }
+    }
+    if (examples.size === 2) break;
+  }
+  if (!examples.size) return t.skip("No consecutive lines of prose");
+  for (const [kind, [left, right]] of examples) await t.test(kind, async t => {
+    const storage = new Map();
+    async function open(doc) {
+      const instance = new pluginModule.exports();
+      instance.app = {
+        loadLocalStorage: key => structuredClone(storage.get(key)),
+        saveLocalStorage: (key, value) => storage.set(key, structuredClone(value)),
+      };
+      await instance.onload();
+      return mountEditor(t, doc, true, instance.extension, fileInfo);
+    }
+    const original = left + "\n" + right;
+    const view = await open(original);
+    const start = left.length;
+    view.dispatch({ selection: { anchor: start } });
+    assert.ok(pressReturn(view));
+    const written = view.state.doc.toString();
+    assert.ok(written === left + "\n\n\n" + right);
+    const check = editor => {
+      assert.equal(editor.contentDOM.querySelectorAll(".cm-line").length, 3);
+      assert.equal(editor.state.selection.main.head, start + 2);
+      assert.ok(cursorCharBackward(editor));
+      assert.equal(editor.state.selection.main.head, start);
+      assert.ok(cursorCharForward(editor));
+      assert.equal(editor.state.selection.main.head, start + 2);
+      assert.ok(cursorCharForward(editor));
+      assert.equal(editor.state.selection.main.head, start + 3);
+      assert.ok(cursorCharBackward(editor));
+    };
+    check(view);
+    assert.ok(undo(view) && view.state.doc.toString() === original);
+    assert.ok(redo(view));
+    check(view);
+    view.destroy();
+    const reopened = await open(written);
+    reopened.dispatch({ selection: { anchor: start + 2 } });
+    check(reopened);
+    for (const shiftKey of [true, false]) {
+      assert.ok(pressReturn(reopened, { shiftKey }));
+      assert.equal(reopened.state.selection.main.head, start + (shiftKey ? 3 : 4));
+      assert.ok(deleteCharBackward(reopened));
+      assert.ok(reopened.state.doc.toString() === written);
+      check(reopened);
+    }
+    assert.ok(deleteCharBackward(reopened));
+    assert.ok(reopened.state.doc.toString() === original);
+    assert.equal(reopened.state.selection.main.head, start);
+  });
+});
+
 if (localNotes?.length) test("undo and redo preserve soft line stops in existing text and blockquotes", async t => {
   const { undo, redo, cursorCharBackward, cursorCharForward } = require("@codemirror/commands");
   const samples = new Map();

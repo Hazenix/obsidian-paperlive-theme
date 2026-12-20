@@ -2163,13 +2163,11 @@ function handleReturn(event, view, field) {
     // 若从前往后直接配对，上一行的光标落点会被吞掉，退格也只会删掉一个换行。
     effects.push(softReturn.of(line.from - 1));
   }
-  // 原本紧接着另一块时，末尾的换行属于下一块。不要把用户新建的空段一起收起。
-  if (!event.shiftKey && !prefix && to === line.to && line.number < state.doc.lines) {
-    const next = state.doc.line(line.number + 1).text;
-    if (startsBlock(next) || imageParagraph.test(next) || tableRow.test(next) ||
-        /^ {0,3}(?:\x60{3,}|~{3,})/.test(next)) {
-      effects.push(softReturn.of(from + insert.length));
-    }
+  // 行尾分段后，原来的单换行仍在光标后。保留它的落点，避免三个连续换行
+  // 被当成粘贴的双空行一起收起。原本已经是段间距的空行保持原样。
+  if (!event.shiftKey && !prefix && to === line.to && line.number < state.doc.lines &&
+      !index.spacing.has(line.number + 1)) {
+    effects.push(softReturn.of(from + insert.length));
   }
   view.dispatch({
     changes: { from: replaceFrom, to, insert },

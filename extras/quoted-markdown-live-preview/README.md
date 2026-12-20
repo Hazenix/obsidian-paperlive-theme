@@ -10,6 +10,7 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | --- | --- |
 | 正文中按 Enter | 另起一段，写入两个换行符，上下键直接跨过段间留白 |
 | 已有换行的行首按 Enter | 保留原来的换行。按 ↑ 回到原来的行首，按一次退格可撤掉新分段 |
+| 两行正文之间没有空行，在上一行末尾按 Enter | 光标停在新建的空段。再按 ↓ 到原来的下一行，按退格只撤掉新分段 |
 | 正文中按 Shift+Enter | 在段内换行，写入一个换行符，保持正常行高 |
 | 打开两段正文之间有两个空行的笔记 | 显示一份段间距，方向键一次跨过。按退格合并段落时会删除整个分隔。主动用 Shift+Enter 插入的换行仍可停留 |
 | 引用的正文中按 Enter | 在同层引用内另起一段，分隔行保留对应数量的 `>` |
@@ -46,7 +47,7 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 
 In Live Preview, Enter starts a paragraph and Shift+Enter adds a single line break. Both keys preserve the current quote depth. Backspace joins consecutive lines at the same depth in one step. On an empty quoted line, Enter uses Obsidian's built-in behavior.
 
-Pressing Enter at the start of a line keeps the preceding line break. Backspace removes the new paragraph break in one step. Reading View preserves consecutive spaces between words in paragraphs and list items.
+Pressing Enter on either side of an existing line break keeps that break. The new paragraph stays editable, and Backspace removes it in one step. Reading View preserves consecutive spaces between words in paragraphs and list items.
 
 阅读视图保留段落和列表项中文字之间的连续空格，包括粗体和行内代码旁的空格。换行数量和复制出的文本保持原样。
 
