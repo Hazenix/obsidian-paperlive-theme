@@ -3288,6 +3288,11 @@ function previewState(index, selection, focused, extra = [], moving = false) {
   return { index, focused, visible: focused ? showSelection(index.decorations, selection, extra, moving) : index.decorations };
 }
 
+function previewHeading(state, index, focused, anchor) {
+  const marks = headingAtJump(state, index, anchor);
+  return { ...previewState(index, state.selection, focused, marks), headingAnchor: anchor };
+}
+
 module.exports = class QuoteListLivePreview extends Plugin {
   async onload() {
     await loadMathJax();
@@ -3314,17 +3319,21 @@ module.exports = class QuoteListLivePreview extends Plugin {
               !transaction.effects.some(effect => effect.is(softReturn)))) {
           return build(state, focused);
         }
+        // 目录跳转后，宿主可能异步重设焦点、同步相同的光标或重配编辑器。
+        // 保留本次跳转，直到真正移动、点击正文或编辑。换文件时上面的分支会清空状态。
+        const anchor = transaction.effects.find(effect => effect.is(contentsJump))?.value ?? value?.headingAnchor;
+        const keepHeading = anchor != null && !transaction.docChanged && !transaction.isUserEvent("select.pointer") &&
+          state.selection.ranges.length === 1 && state.selection.main.empty && state.selection.main.head === anchor;
         if (transaction.docChanged || transaction.reconfigured ||
             Boolean(value) !== Boolean(state.field(editorLivePreviewField, false))) {
           const next = build(state, focused, mapSoftReturns(value?.index.softReturns, transaction),
             mapBreakPositions(value?.index.paragraphPairs, transaction.changes));
           keepSplitBoundary(transaction, value?.index, next?.index);
           keepFormatSplits(transaction, value?.index, next?.index);
-          return next;
+          return next && keepHeading ? previewHeading(state, next.index, focused, anchor) : next;
         }
         if (!value || (!transaction.selection && !focus)) return value;
-        const jump = transaction.effects.find(effect => effect.is(contentsJump));
-        if (jump) return previewState(value.index, state.selection, focused, headingAtJump(state, value.index, jump.value));
+        if (keepHeading) return previewHeading(state, value.index, focused, anchor);
         const moving = transaction.selection && verticalMoves.has(transaction.startState);
         return previewState(value.index, state.selection, focused, moving ? linkAtCaret(state, value.index) : [], moving);
       },

@@ -86,9 +86,23 @@ if (localNotes?.length) test("existing TOCs match body headings and jump by sour
         const line = view.state.doc.lineAt(view.state.selection.main.head);
         assert.equal(line.number, heading.line + 1);
         if (/^#+ \*\*[^*]+\*\*$/.test(line.text)) {
-          const node = view.domAtPos(line.from).node;
-          const row = (node.nodeType === 3 ? node.parentElement : node).closest(".cm-line");
-          assert.ok(row && !row.textContent.includes("**"));
+          const hasStars = () => {
+            const node = view.domAtPos(line.from).node;
+            const row = (node.nodeType === 3 ? node.parentElement : node).closest(".cm-line");
+            assert.ok(row);
+            return row.textContent.includes("**");
+          };
+          assert.equal(hasStars(), false);
+          // 宿主会在滚动后补发焦点和选区事务。再次点击标题才应回到源码。
+          const [focus] = view.state.facet(EditorView.focusChangeEffect);
+          const anchor = view.state.selection.main.head;
+          for (const active of [false, true]) view.dispatch({ effects: focus(view.state, active) });
+          view.dispatch({ selection: { anchor } });
+          assert.equal(hasStars(), false);
+          view.dispatch({ effects: StateEffect.appendConfig.of([]) });
+          assert.equal(hasStars(), false);
+          view.dispatch({ selection: { anchor }, userEvent: "select.pointer" });
+          assert.equal(hasStars(), true);
         }
         view.dispatch({ selection: { anchor: marker.index } });
       }
