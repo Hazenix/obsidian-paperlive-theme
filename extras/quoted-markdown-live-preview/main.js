@@ -3053,6 +3053,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
         (body[index] || quotedText[index] || listItem.test(content || line) ||
           headingStart.test(content || line) || (outerLists.length && isBodyLine(line.trimStart())))) {
       linkLines.add(index + 1);
+      if (line.includes("[[")) decorateReferences(decorations, line, from);
     }
     if (!inCallout && withinList && line.includes("`") && !line.includes("``") &&
         (body[index] || quotedText[index] || quotedItems.has(index + 1) || listItem.test(line))) {
@@ -3134,6 +3135,76 @@ const linkTarget = /(?:<(?:\\.|[^<>\\])+>|(?:\\.|[^\s()\\<>]|\((?:\\.|[^()\\])*\
 const linkTitle = /(?:[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\([^()]*\)))?[ \t]*\)/;
 const inlineLink = new RegExp(linkLabel.source + linkTarget.source + linkTitle.source, "g");
 
+// 一对方括号包住多个数字链接时，HyperMD 会把开头的 [[ 当成双链，
+// 把网址也排进正文。只接管完整的 HTTP(S) 数字引用，不改变双链、代码和不完整输入。
+const numberedLink = /\[(\d+)\]\((https?:\/\/(?:[^\s()[\]<>\\]|\([^\s()]*\))+)\)/iy;
+const referenceComma = /[ \t]*[,，、][ \t]*(?=\[)/y;
+
+function decorateReferences(decorations, line, from) {
+  const searchable = line.replace(linkLiterals, raw => "\0".repeat(raw.length));
+  for (const group of searchable.matchAll(/(?<![!\\\[])\[(?=\[\d+\]\(https?:\/\/)/gi)) {
+    const entries = [];
+    let at = group.index + 1;
+    while (at < searchable.length) {
+      numberedLink.lastIndex = at;
+      const link = numberedLink.exec(searchable);
+      if (!link || link[0].includes("\0")) break;
+      at = numberedLink.lastIndex;
+      referenceComma.lastIndex = at;
+      const comma = referenceComma.exec(searchable);
+      entries.push({ label: link[1], url: link[2], offset: link.index - group.index + 1, comma: comma?.[0] ?? "" });
+      if (!comma) break;
+      at = referenceComma.lastIndex;
+    }
+    if (!entries.length || entries.at(-1).comma || searchable[at] !== "]" || /[\](]/.test(searchable[at + 1])) continue;
+    const source = line.slice(group.index, at + 1);
+    decorations.push(Decoration.replace({
+      widget: new ReferenceWidget(source, entries), reveal: "reference",
+    }).range(from + group.index, from + at + 1));
+  }
+}
+
+class ReferenceWidget extends WidgetType {
+  constructor(source, entries) {
+    super();
+    this.source = source;
+    this.entries = entries;
+  }
+
+  eq(other) { return this.source === other.source; }
+
+  toDOM(view) {
+    const doc = view.dom.ownerDocument;
+    const span = doc.createElement("span");
+    span.className = "paperlive-references";
+    span.append("[");
+    for (const entry of this.entries) {
+      const link = doc.createElement("a");
+      link.textContent = entry.label;
+      link.href = entry.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.dataset.offset = entry.offset;
+      span.append(link, entry.comma);
+    }
+    span.append("]");
+    // 普通点击定位到对应的编号。保留 Cmd/Ctrl 点击、右键和中键的原生链接行为。
+    span.addEventListener("mousedown", event => {
+      if (event.button === 0 && !event.metaKey && !event.ctrlKey) event.preventDefault();
+    });
+    span.addEventListener("click", event => {
+      if (event.metaKey || event.ctrlKey || event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const from = view.posAtDOM(span, 0);
+      const offset = Number(event.target.closest("a")?.dataset.offset ?? 1);
+      view.dispatch({ selection: { anchor: from + offset }, scrollIntoView: true });
+      view.focus();
+    });
+    return span;
+  }
+}
+
 function linkAtCaret(state, index) {
   const { main, ranges } = state.selection;
   if (!main.empty || ranges.length !== 1) return [];
@@ -3167,7 +3238,7 @@ function headingAtJump(state, index, anchor) {
 
 const quotedMathEnd = Decoration.line({ class: "paperlive-quoted-math-end" });
 
-function showSelection(index, selection, add) {
+function showSelection(index, selection, add, moving) {
   const { main } = selection;
   if (selection.ranges.length === 1 && main.empty) {
     index.between(main.head, main.head, (from, to, decoration) => {
@@ -3195,6 +3266,7 @@ function showSelection(index, selection, add) {
     filter(from, to, decoration) {
       const { reveal } = decoration.spec;
       if (!reveal) return true;
+      if (reveal === "reference" && moving && main.empty) return true;
       if (reveal === "spacing") {
         return !selection.ranges.some(range => range.empty && range.head >= from && range.head <= to);
       }
@@ -3211,9 +3283,9 @@ function showSelection(index, selection, add) {
 
 const editorFocus = StateEffect.define();
 
-function previewState(index, selection, focused, extra = []) {
+function previewState(index, selection, focused, extra = [], moving = false) {
   // 切到另一个分栏后，Obsidian 仍保留旧选区。此时只收起预览源码，不调整光标或撤销栈。
-  return { index, focused, visible: focused ? showSelection(index.decorations, selection, extra) : index.decorations };
+  return { index, focused, visible: focused ? showSelection(index.decorations, selection, extra, moving) : index.decorations };
 }
 
 module.exports = class QuoteListLivePreview extends Plugin {
@@ -3254,7 +3326,7 @@ module.exports = class QuoteListLivePreview extends Plugin {
         const jump = transaction.effects.find(effect => effect.is(contentsJump));
         if (jump) return previewState(value.index, state.selection, focused, headingAtJump(state, value.index, jump.value));
         const moving = transaction.selection && verticalMoves.has(transaction.startState);
-        return previewState(value.index, state.selection, focused, moving ? linkAtCaret(state, value.index) : []);
+        return previewState(value.index, state.selection, focused, moving ? linkAtCaret(state, value.index) : [], moving);
       },
       provide: field => [
         Prec.highest(EditorView.decorations.from(field, value => value?.visible ?? Decoration.none)),

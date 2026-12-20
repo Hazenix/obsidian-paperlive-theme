@@ -2126,6 +2126,58 @@ if (localNotes?.length) test("Enter keeps the original quote depth and never joi
   t.skip("No nested quote paragraph found");
 });
 
+if (localNotes?.length) test("numbered citations in existing notes keep each link and open at its own source offset", async t => {
+  let groups = 0, links = 0;
+  for (const path of localNotes) {
+    const source = readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+    if (!/\[\[\d+\]\(https?:/i.test(source)) continue;
+    const view = mountEditor(t, source);
+    const move = anchor => view.dispatch({ selection: { anchor }, scrollIntoView: true });
+    const index = view.state.field(plugin.previewField).index;
+    const references = [];
+    index.decorations.between(0, source.length, (from, to, value) => {
+      if (value.spec.reveal === "reference") references.push({ from, to });
+    });
+    const expected = [];
+    for (const token of markdown.parse(source, {})) {
+      if (token.type !== "inline") continue;
+      for (const match of token.content.matchAll(/\[\[\d+\]\(https?:[^()\s]+\)(?:, \[\d+\]\(https?:[^()\s]+\))*\]/gi)) {
+        expected.push(match[0]);
+      }
+    }
+    assert.equal(references.length, expected.length);
+    for (const [i, { from, to }] of references.entries()) {
+      const raw = source.slice(from, to);
+      assert.ok(raw === expected[i]);
+      const rendered = document.createElement("div");
+      rendered.innerHTML = markdown.renderInline(raw);
+      const widget = () => [...view.contentDOM.querySelectorAll(".paperlive-references")].find(node =>
+        view.posAtDOM(node, 0) === from);
+      move(from);
+      assert.ok(widget()?.textContent === rendered.textContent);
+      for (const [j, link] of rendered.querySelectorAll("a").entries()) {
+        const anchor = widget().querySelectorAll("a")[j];
+        assert.ok(anchor.getAttribute("href") === link.getAttribute("href"));
+        const offset = from + raw.indexOf("[" + link.textContent + "](") + 1;
+        view.contentDOM.dispatchEvent(new document.defaultView.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+        view.dispatch({ selection: { anchor: offset }, userEvent: "select.keyboard" });
+        assert.ok(widget(), "Vertical movement through a citation must keep the URL collapsed");
+        move(from);
+        anchor.click();
+        assert.equal(view.state.selection.main.head, offset);
+        assert.ok(!widget());
+        move(to);
+        assert.ok(widget());
+        links++;
+      }
+      assert.ok(view.state.doc.toString() === source);
+      groups++;
+    }
+  }
+  if (!groups) return t.skip("No grouped numeric references");
+  t.diagnostic(groups + " groups, " + links + " destinations");
+});
+
 if (localNotes?.length) test("vertical navigation keeps existing link targets collapsed until editing", async t => {
   const samples = new Map();
   for (const path of localNotes) {

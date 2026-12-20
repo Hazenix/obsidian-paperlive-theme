@@ -10,6 +10,7 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | --- | --- |
 | 在正文单独一行写 `[toc]` | 实时阅览和阅读视图显示可点击的多级目录。点击标题跳转，点击实时阅览目录右边的空白处可编辑标记 |
 | 中文标点后紧跟粗体结束符和正文 | 粗体在标点处结束。后面又有粗体时，两者之间的正文保持常规字重 |
+| 同一对方括号内有多个数字链接 | 在实时阅览里显示编号和分隔符。单击编号编辑对应链接，按住 ⌘ 或 Ctrl 单击可打开链接 |
 | 正文中按 Enter | 另起一段，写入两个换行符，上下键直接跨过段间留白 |
 | 已有换行的行首按 Enter | 保留原来的换行。按 ↑ 回到原来的行首，按一次退格可撤掉新分段 |
 | 两行正文之间没有空行，在上一行末尾按 Enter | 光标停在新建的空段。再按 ↓ 到原来的下一行，按退格只撤掉新分段 |
@@ -83,6 +84,8 @@ Inline equations wrap with their caret positions. An equation wider than the tex
 目录收录正文中以 `#` 到 `######` 开头的标题。引用、代码围栏、属性区和公式中的标题不会混入目录。即使两个标题同名，点击目录也会按各自的行号跳转。改动标题后实时阅览会更新目录，原文件只保留 `[toc]` 标记。
 
 Place `[toc]` on its own line to display a table of contents in both views. Links target the corresponding heading line, including repeated titles. Click the space beside an entry in Live Preview to edit the marker.
+
+Live Preview displays grouped numeric HTTP and HTTPS references as a compact list of numbers. Click a number to edit its Markdown. Cmd-click or Ctrl-click to follow the link.
 
 正文换行只在实时阅览中生效。空引用行上的 Enter、输入法选字、引用外的列表、提示块、代码块和普通表格沿用 Obsidian 的按键行为。
 
