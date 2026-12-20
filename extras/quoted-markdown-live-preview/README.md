@@ -21,7 +21,8 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 打开两段正文之间有两个空行的笔记 | 显示一份段间距，方向键一次跨过。按退格合并段落时会删除整个分隔。主动用 Shift+Enter 插入的换行仍可停留 |
 | 引用的正文中按 Enter | 在同层引用内另起一段，分隔行保留对应数量的 `>` |
 | 引用的正文中按 Shift+Enter | 直接续写下一行，自动保留原有引用前缀。新行和自动折行都与正文左侧对齐 |
-| 引用的列表中按 Enter | 在同一层继续编号或添加圆点。空条目会退一层，最外层退出列表并保留引用 |
+| 在普通列表中按 Enter 后输入拼音 | 新条目的正文从光标处开始，输入期间圆点和编号保持原位。多位编号向左延伸，正文起点不变 |
+| 引用的列表中按 Enter | 在同一层继续编号或添加圆点，保留原来的空格或 Tab 缩进。空条目会退一层，最外层退出列表并保留引用 |
 | 引用的列表中按 Shift+Enter | 同一项内换行，和该项正文对齐。续行开头按退格可合并到上一行 |
 | 在长引用中按 ↑ / ↓ | 按屏幕上的行逐行移动。回到行首时，光标落在引用符、圆点或编号之后 |
 | 按 ↑ / ↓ 经过标题和列表 | 光标在行首落到第一个文字前，跳过井号、圆点和编号。按 ← 可以回到标记里编辑 |
@@ -75,7 +76,9 @@ When the backticks are hidden, Chinese punctuation following inline code stays w
 
 单反引号收起后，紧跟行内代码的中文逗号、顿号、句号等会和代码的最后一个字一起换行。长代码仍可折行，复制时保留原始 Markdown。
 
-In a quoted list, Enter creates a sibling item and Shift+Enter continues the same item. Press Enter on an empty item to move up one level. Numbering in the preview follows the first number of the list. Moving the caret to a number reveals its source. Inserting an item leaves the source of later items untouched.
+With Paperlive, ordinary list markers stay in place during IME composition. The plugin reserves space for extra digits so that the text stays aligned when numbering reaches 10.
+
+In a quoted list, Enter creates a sibling item and Shift+Enter continues the same item. Both preserve tab and space indentation. Press Enter on an empty item to move up one level. Numbering in the preview follows the first number of the list. Moving the caret to a number reveals its source. Inserting an item leaves the source of later items untouched.
 
 Use ↑ or ↓ to enter a standalone equation or quoted code block. The caret skips the opening and closing markers and follows wrapped lines. Click a character in quoted code to edit at that position.
 

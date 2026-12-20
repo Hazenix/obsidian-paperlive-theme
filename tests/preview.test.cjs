@@ -1124,7 +1124,7 @@ if (localNotes?.length) test("quoted lists follow the nesting parsed from existi
   for (const path of localNotes) {
     const text = readFileSync(path, "utf8");
     // 仅取笔记中连续的原始列表行。用独立的 Markdown 解析器核对实际层级。
-    for (const block of text.matchAll(/(?:^> +(?:[-+*]|\d+[.)]) +\S[^\n]*(?:\n|$)){2,}/gm)) {
+    for (const block of text.matchAll(/(?:^>[ \t]+(?:[-+*]|\d+[.)])[ \t]+\S[^\n]*(?:\n|$)){2,}/gm)) {
       const state = editor(block[0]);
       const [decorations] = state.facet(EditorView.decorations);
       const levels = [];
@@ -1159,14 +1159,14 @@ if (localNotes?.length) test("quoted lists continue at the same depth and keep s
   for (const path of localNotes) {
     const lines = readFileSync(path, "utf8").split(/\r?\n/);
     for (const [number, line] of lines.entries()) {
-      const match = /^((?:> ?)+)( *)([-*+]|\d+[.)]) (?=[\p{L}《][\p{L}])/u.exec(line);
+      const match = /^((?:> ?)+)([ \t]*)([-*+]|\d+[.)]) (?=[\p{L}《][\p{L}])/u.exec(line);
       if (!match || line.includes("|") || !match[1].endsWith(" ")) continue;
-      const [lead, quote, spaces, marker] = match;
+      const [, quote, spaces, marker] = match;
       const parent = spaces && lines[number - 1]?.match(/^> ([-*+] )\S/);
-      if (spaces && (!parent || spaces.length !== 2)) continue;
-      const indent = quote + " ".repeat(lead.length - quote.length);
+      if (spaces && (!parent || !/^(?: {2}|\t)$/.test(spaces))) continue;
+      const indent = quote + spaces + " ".repeat(marker.length + 1);
       const next = marker.length === 1 ? marker : (Number(marker.slice(0, -1)) + 1) + marker.at(-1);
-      const kind = parent ? "nested list" : quote.length > 2 ? "nested quote" :
+      const kind = spaces === "\t" ? "tab-indented child" : parent ? "nested list" : quote.length > 2 ? "nested quote" :
         marker.length === 1 ? "bullet" : "number";
       const sample = {
         source: lines.slice(number - Number(Boolean(parent)), number + 1).join("\n"),
@@ -2551,27 +2551,54 @@ test("blank rows beside lists, quotes and tables stay editable as the caret move
   }
 });
 
-test("empty bullet markers keep their trailing space in the inline text flow for IME input", () => {
+test("empty bullet markers and active numbers keep the trailing space inline for IME input", () => {
   // Obsidian 把真实空格和圆点放在同一层。若这里变成 Flex，空白匿名项会被丢弃，
-  // 浏览器在组合输入时可能把首字母插到透明的 .list-bullet 中。
+  // 首字母可能落进透明的 .list-bullet。右对齐的编号也会跟着拼音向左移动。
   const { window } = new JSDOM('<div class="markdown-source-view mod-cm6 is-live-preview">' +
-    '<div class="cm-line HyperMD-list-line HyperMD-list-line-1 cm-active">' +
+    '<div class="cm-line">' +
     '<span class="cm-formatting cm-formatting-list cm-formatting-list-ul">' +
-    '<span class="list-bullet"></span> </span></div></div>');
+    '<span class="list-bullet"></span> </span></div>' +
+    '<div class="cm-line"><span class="cm-formatting cm-formatting-list cm-formatting-list-ol"></span></div></div>');
   try {
     const style = window.document.createElement("style");
     style.textContent = readFileSync(join(__dirname, "../theme.css"), "utf8");
     window.document.head.append(style);
-    const marker = window.document.querySelector(".cm-formatting-list-ul");
     // jsdom 对未声明 display 的 span 返回空串。显式设置初始值，确保确实测试了主题的覆盖。
     style.sheet.insertRule("span { display: inline; }", 0);
-    for (const depth of [1, 2, 4]) {
-      marker.parentElement.className = "cm-line HyperMD-list-line cm-active HyperMD-list-line-" + depth;
-      assert.equal(window.getComputedStyle(marker).display, "inline");
+    for (const marker of window.document.querySelectorAll(".cm-formatting-list")) {
+      for (const active of ["cm-active", "cm-activeLine"]) {
+        for (const depth of [1, 2, 4]) {
+          marker.parentElement.className = "cm-line HyperMD-list-line HyperMD-list-line-" + depth + " " + active;
+          assert.equal(window.getComputedStyle(marker).display, "inline");
+        }
+      }
     }
   } finally {
     window.close();
   }
+});
+
+if (localNotes?.length) test("active list numbers keep their width across 9, 10 and undo", t => {
+  const { undo } = require("@codemirror/commands");
+  for (const path of localNotes) {
+    const sample = /^9\. \S[^\r\n]*\r?\n10\. \S[^\r\n]*/m.exec(readFileSync(path, "utf8"));
+    if (!sample) continue;
+    const view = mountEditor(t, sample[0]);
+    const { from, to } = view.state.doc.line(2);
+    const width = () => view.contentDOM.lastElementChild.style.getPropertyValue("--paperlive-number-width");
+    view.dispatch({ selection: { anchor: to } });
+    assert.equal(width(), "2ch");
+    // 普通编号由宿主续写。刚生成的空项和有内容的项必须给编号留出相同宽度。
+    assert.equal(pressReturn(view), false);
+    view.dispatch({ changes: { from: from + 4, to } });
+    assert.equal(width(), "2ch");
+    view.dispatch({ changes: { from, to: from + 2, insert: "9" } });
+    assert.equal(width(), "");
+    assert.ok(undo(view));
+    assert.equal(width(), "2ch");
+    return;
+  }
+  t.skip("No adjacent single and double digit list items found");
 });
 
 test("Enter respects Markdown blocks, suggestions, composition and shortcuts", t => {

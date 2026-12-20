@@ -8,7 +8,7 @@ const quotedNumber = Decoration.mark({ class: "paperlive-quote-number" });
 const listPadding = Decoration.mark({ class: "paperlive-list-padding" });
 // 空行没有正文能为光标定位。只在此时完全收起缩进，输入文字后恢复原始空格。
 const emptyPadding = Decoration.replace({});
-const quotedListPattern = /^( *)([-+*]|\d{1,9}[.)])( +|$)/;
+const quotedListPattern = /^([ \t]*)([-+*]|\d{1,9}[.)])([ \t]+|$)/;
 const nestedQuotePrefix = Decoration.mark({ class: "paperlive-quote-prefix" });
 const quotedHeadingPattern = /^ {0,3}(#{1,6})[ \t]+/;
 const nestedTableLinePattern = /^([ \t]*(?:>[ \t]*)+|[ \t]+)(\|.*\|)[ \t]*$/;
@@ -135,8 +135,7 @@ function sizeTableColumns(table) {
 }
 
 // 表格属于列表时，行首可能是多个制表符。独立缩进的代码示例仍然按代码处理。
-function indentColumns(text) {
-  let columns = 0;
+function indentColumns(text, columns = 0) {
   for (const char of text) {
     if (char === " ") columns++;
     else if (char === "\t") columns += 4 - columns % 4;
@@ -2489,7 +2488,8 @@ function handleReturn(event, view, field) {
   if (item) {
     if (event.shiftKey) {
       // 紧跟在 > 后的一个空格由引用语法占用，不计入列表缩进。
-      insert = "\n" + prefix + (prefix.endsWith(">") ? " " : "") + " ".repeat(item.width);
+      const padding = line.text.slice(prefixLength, prefixLength + item.width).replace(/[^\t ]/g, " ");
+      insert = "\n" + prefix + (prefix.endsWith(">") ? " " : "") + padding;
     } else if (item.empty && item.marker) {
       // 空条目按回车只退一层，保留外面的引用。
       replaceFrom = line.from + prefixLength;
@@ -2627,26 +2627,39 @@ class QuotedOrdinal extends WidgetType {
   ignoreEvent() { return false; }
 }
 
+// Tab 从整行的制表位算起。比如「> 」已占两列，紧跟的 Tab 只跨两列。
+// 缩进层级比较显示列数，编辑、光标和装饰仍按源字符串的偏移量计算。
+function quoteIndentWidth(prefix, lead) {
+  if (!lead.includes("\t")) return lead.length;
+  const start = indentColumns(prefix.replace(/>/g, " "));
+  return indentColumns(lead.replace(/\S/g, " "), start) - start;
+}
+
 // 子项从父项正文所在的列开始。一个多余空格未必表示嵌套，编号和圆点所需的列数也不同。
-function quotedItem(content, columns, soft) {
+function quotedItem(content, columns, soft, prefix) {
   if (!content.trim()) {
     const current = columns.at(-1);
-    if (!soft || !current || content.length < current.width || content.length > current.width + 3) return null;
+    if (!soft || !current) return null;
+    const padding = quoteIndentWidth(prefix, content);
+    if (padding < current.bodyColumn || padding > current.bodyColumn + 3) return null;
     return { ...current, width: content.length, marker: null, empty: true };
   }
-  if (/^(?: *[-*_]){3,} *$/.test(content)) {
+  if (/^(?:[ \t]*[-*_]){3,}[ \t]*$/.test(content)) {
     columns.length = 0;
     return null;
   }
-  const indent = content.match(/^ */)[0].length;
+  const spaces = content.match(/^[ \t]*/)[0];
+  const indent = spaces.length;
+  const column = quoteIndentWidth(prefix, spaces);
   let previous;
-  while (columns.length && indent < columns.at(-1).width) previous = columns.pop();
+  while (columns.length && column < columns.at(-1).bodyColumn) previous = columns.pop();
   const parent = columns.at(-1);
-  if (indent - (parent?.width ?? 0) > 3) return null;
+  if (column - (parent?.bodyColumn ?? 0) > 3) return null;
   const match = quotedListPattern.exec(content);
   if (match) {
     const item = {
       level: columns.length + 1, width: match[0].length, indent, size: match[2].length,
+      bodyColumn: quoteIndentWidth(prefix, match[0]) + (match[3] ? 0 : 1),
       lead: match[0], parent, empty: match[0].length === content.length,
       marker: match[2].length > 1 ? quotedNumber : quotedListMarker,
     };
@@ -2656,7 +2669,7 @@ function quotedItem(content, columns, soft) {
       const label = item.ordinal + item.delimiter;
       if (label !== match[2]) item.label = label;
     }
-    columns.push(match[3] ? item : { ...item, width: item.width + 1 });
+    columns.push(item);
     return item;
   }
   // 续段常会按四列对齐，超过标记宽度的空格也属于行首缩进。
@@ -2867,7 +2880,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
     const soft = beforeSoft || afterSoft;
     // 引用中的代码、公式与表格可能属于某个列表项。只按块首的缩进调整层级，
     // 不让块内源码或结束围栏清空列表，否则后续正文会回到引用的最左端。
-    const item = quote && !inCallout ? quotedItem(content, listColumns, soft) : null;
+    const item = quote && !inCallout ? quotedItem(content, listColumns, soft, quote[0]) : null;
     const section = sections.get(index);
     if (section) {
       if (section.indented) {
@@ -2907,7 +2920,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
       continue;
     }
     body[index] = Number(isBodyLine(line, !outerLists.length));
-    if (item && item.lead.endsWith(" ")) {
+    if (item && /[ \t]$/.test(item.lead)) {
       const bodyText = content.slice(item.width);
       if (isBodyLine(bodyText) && !/^(?:\[[^\]]?\](?:\s|$)|\x60{3}|~{3})/.test(bodyText)) {
         quotedItems.set(index + 1, item);
@@ -3079,6 +3092,12 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
         textStarts[index] = from + quote[0].length + item.width;
       } else if (marker && !/^(?: *[-*_]){3,} *$/.test(line) && !/^\[.\](?:\s|$)/.test(line.slice(marker[0].length))) {
         textStarts[index] = from + marker[0].length;
+        // 只标记多位编号。位置随当前源码更新，不拆分输入法正在编辑的文本节点。
+        if (marker[1].length > 2) {
+          decorations.push(Decoration.line({
+            attributes: { style: "--paperlive-number-width:" + (marker[1].length - 1) + "ch" },
+          }).range(from));
+        }
       }
     }
 
