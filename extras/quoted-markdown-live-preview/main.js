@@ -1657,10 +1657,51 @@ function startsBlock(text) {
   return headingStart.test(text) || listItem.test(text) || quoteMarker.test(text);
 }
 
+const imageMarkup = /!(?:\[\[[^\]]+\]\]|\[(?:\\.|[^\[\]\\]|\[[^\[\]]*\])*\]\((?:\\.|[^()\\]|\([^()]*\))+\))/;
+const singleImage = new RegExp("^(?:[ \\t]*>[ \\t]?)*[ \\t]*" + imageMarkup.source + "[ \\t]*$");
+// 一段只有图片时共享一份段间距。四列以上可能是缩进代码，多图仍保留行内排列。
+const imageParagraph = new RegExp("^ {0,3}(?:" + imageMarkup.source + "[ \\t]*)+$");
+
+// Markdown 表格最外面的竖线可以省略。此时要找到同一组行的对齐标记，
+// 避免将行内代码、公式或普通文本里的竖线当成表格。
+function isTableEdge(lines, row, first) {
+  if (tableRow.test(lines[row])) return true;
+  if (!lines[row].includes("|")) return false;
+  let start = row;
+  if (!first) {
+    while (start > 0 && lines[start - 1].includes("|")) start--;
+  }
+  const separator = lines[start + 1]?.trim();
+  if (!separator?.includes("|")) return false;
+  const cells = separator.replace(/^\||\|$/g, "").split("|");
+  if (cells.length < 2 || !cells.every(cell => /^:?-{3,}:?$/.test(cell.trim()))) return false;
+  const header = lines[start].trim().replace(/^\||\|$/g, "");
+  return cellPipes(header).length + 1 === cells.length;
+}
+
+function imageEdge(lines, row, first) {
+  const text = lines[row];
+  if (imageParagraph.test(text) || /^ {0,3}<img\s[^>]*>\s*$/i.test(text)) return true;
+  // 有些图片另起两行写链接或居中标签。只控制外侧空白，不解析或执行 HTML。
+  if (first) return /^ {0,3}<(?:p|a)(?:\s[^>]*)?>\s*$/i.test(text) && imageParagraph.test(lines[row + 1]);
+  return /^ {0,3}<\/(?:p|a)>\s*$/i.test(text) && imageParagraph.test(lines[row - 1]);
+}
+
+// 分隔行有一行或两行时，按同一套优先级确定两端块所需的间距。
+function outerGap(lines, left, right, { codeEdges, frontmatterEnd }) {
+  const before = lines[left], after = lines[right];
+  if (isTableEdge(lines, left, false) || isTableEdge(lines, right, true)) return "table";
+  if (isDivider(lines, left, frontmatterEnd) || isDivider(lines, right, frontmatterEnd)) return "rule";
+  if (headingStart.test(before) || headingStart.test(after)) return "heading";
+  if (codeEdges[left] === -1 || codeEdges[right] === 1) return "code";
+  if (imageEdge(lines, left, false) || imageEdge(lines, right, true)) return "paragraph";
+  return null;
+}
+
 // 标题、列表、引用和相邻正文间的两个空行只产生一次间距。
 // 在一串空行中，右侧块取最后一对，左侧块只在空行数为偶数时取第一对。
 // 中间仍给每个完整空段留一个光标落点，文末的空行也不收起。
-function pairedBlockSpace(lines, index, nextFrom, softReturns, quote, outerLists) {
+function pairedBlockSpace(lines, index, nextFrom, softReturns, quote, outerLists, edges) {
   const before = lines[index - 1];
   const line = lines[index];
   const next = lines[index + 1];
@@ -1674,12 +1715,18 @@ function pairedBlockSpace(lines, index, nextFrom, softReturns, quote, outerLists
     return headingStart.test(after.slice(line.length)) ? "heading" : null;
   }
   if (next !== "") return null;
+  let kind;
   if (!line) {
-    if (headingStart.test(after)) return "heading";
+    kind = outerGap(lines, index - 1, index + 2, edges);
+    if (kind && after.trim()) {
+      if (indentColumns(after) >= 4 || indentColumns(before) >= 4) return null;
+      return kind;
+    }
     if (outerLists.length && listItem.test(before) && listItem.test(after) &&
         indentColumns(after) < outerLists.at(-1) + 4) return "list";
-    if ((listItem.test(after) || quoteMarker.test(after)) && isBodyLine(before)) return "paragraph";
-    if (!startsBlock(before)) return null;
+    if ((listItem.test(after) || quoteMarker.test(after)) && (isBodyLine(before) || quoteMarker.test(before) ||
+        (listItem.test(before) && quoteMarker.test(after)))) return "paragraph";
+    if (!kind && !startsBlock(before)) return null;
   } else if (!/^ {1,3}$/.test(line) || !before || !isBodyLine(before)) {
     // 粘贴的 Markdown 可能在正文间的分隔行残留空格。缩进代码保留原样。
     return null;
@@ -1693,8 +1740,8 @@ function pairedBlockSpace(lines, index, nextFrom, softReturns, quote, outerLists
     offset++;
   }
   if ((end - index) % 2 || end >= lines.length) return null;
-  if (headingStart.test(before)) return "heading";
-  return isBodyLine(lines[end]) ? "paragraph" : null;
+  if (kind === "heading") return kind;
+  return isBodyLine(lines[end]) ? kind ?? "paragraph" : null;
 }
 
 // 连字符紧跟正文可能是 Setext 标题的下划线。文件开头的 YAML 结束标记也不是分隔线。
@@ -1703,7 +1750,7 @@ function isDivider(lines, index, frontmatterEnd) {
     !lines[index - 1].trim();
 }
 
-function blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists, frontmatterEnd, codeEdges }) {
+function blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists, edges }) {
   let before = lines[index - 1];
   let after = lines[index + 1];
   if (before == null || after == null) return null;
@@ -1729,15 +1776,14 @@ function blockSpace(lines, index, { inCallout, lists, besideListTable, outerList
       if (!startsBlock(before) && !startsBlock(after)) return null;
     }
   }
+  if (!depth && !inList && !besideListTable) {
+    const outer = outerGap(lines, index - 1, index + 1, edges);
+    if (outer) return spaceDecoration(outer, depth, lists);
+  }
   let kind = "paragraph";
   if (besideListTable) kind = "list-table";
   else if (tableRow.test(before) || tableRow.test(after)) kind = "table";
-  else if (!depth && !inList && (isDivider(lines, index - 1, frontmatterEnd) ||
-    isDivider(lines, index + 1, frontmatterEnd))) kind = "rule";
   else if (headingStart.test(before) || headingStart.test(after)) kind = "heading";
-  // 在代码后的段首按 Enter 会在原有间距后插入空段和新的段间距。
-  // 即使相邻正文暂时为空，也要保留原来的间距，让退格能合并新段。
-  else if (!depth && (codeEdges[index - 1] === -1 || codeEdges[index + 1] === 1)) kind = "code";
   else if (inList) {
     // 列表中引用框的外边距是 1rem，框内段落与列表续段都是 0.5rem。
     kind = !depth && (quoteMarker.test(before) || quoteMarker.test(after)) ? "list-quote" : "list";
@@ -1861,7 +1907,7 @@ function isBodyLine(line) {
   if (!line) return true;
   if (/^(?:\s|>|#{1,6}(?:\s|$)|[-+*](?:\s|$)|\d+[.)](?:\s|$)|\$\$|\\\[|\\\]|!\[|\[.+?\]:)/.test(line)) return false;
   if (line.startsWith("<") && !leadingUnderline.test(line)) return false;
-  if (line.includes("|") && line.replace(/\[\[[^\[\]]+\]\]/g, "").includes("|")) return false;
+  if (line.includes("|") && cellPipes(line.replace(linkLiterals, "")).length) return false;
   return !/^(?:[-=_*]\s*){3,}$/.test(line);
 }
 
@@ -1946,9 +1992,11 @@ function handleReturn(event, view, field) {
     effects.push(softReturn.of(line.from - 1));
   }
   // 原本紧接着另一块时，末尾的换行属于下一块。不要把用户新建的空段一起收起。
-  if (!event.shiftKey && !prefix && to === line.to && line.number < state.doc.lines &&
-      (startsBlock(state.doc.line(line.number + 1).text) || index.codeEdges[line.number] === 1)) {
-    effects.push(softReturn.of(from + insert.length));
+  if (!event.shiftKey && !prefix && to === line.to && line.number < state.doc.lines) {
+    const next = state.doc.line(line.number + 1).text;
+    if (startsBlock(next) || imageParagraph.test(next) || tableRow.test(next) || index.codeEdges[line.number] === 1) {
+      effects.push(softReturn.of(from + insert.length));
+    }
   }
   view.dispatch({
     changes: { from: replaceFrom, to, insert },
@@ -1962,7 +2010,6 @@ function handleReturn(event, view, field) {
 
 const headingMarker = Decoration.replace({ reveal: "marker" });
 const imageLine = Decoration.line({ class: "paperlive-image-line" });
-const singleImage = /^(?:[ \t]*>[ \t]?)*[ \t]*!(?:\[\[[^\]]+\]\]|\[(?:\\.|[^\[\]\\]|\[[^\[\]]*\])*\]\((?:\\.|[^()\\]|\([^()]*\))+\))[ \t]*$/;
 
 // 说明跨行时，编辑器可能将第二行当成普通段落。仅预览能解析到库内附件的独立图片。
 function multilineImage(doc, index, app, notePath) {
@@ -2206,7 +2253,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
     codeEdges[first] = 1;
     codeEdges[section.lastIndex] = -1;
   }
-  const frontmatterEnd = sections.get(0)?.lastIndex;
+  const edges = { frontmatterEnd: sections.get(0)?.lastIndex, codeEdges };
   const blocks = indexBlocks(lines, sections);
   const formulas = findMath(text, sections);
   let formulaIndex = 0;
@@ -2314,7 +2361,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
       const canSpace = !soft && index > lastSeparator + 1;
       // 只有原文中的空行可合并。选中任一空行时，showSelection 会展开整个间距。
       const pair = canSpace && !inCallout && index > 0 && index + 2 < lines.length &&
-        pairedBlockSpace(lines, index, start, softReturns, quote, outerLists);
+        pairedBlockSpace(lines, index, start, softReturns, quote, outerLists, edges);
       if (pair) {
         const next = lines[index + 1];
         decorations.push(blankLine.range(from), blankLine.range(start));
@@ -2355,7 +2402,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
         // 列表的段落分隔行可能只含制表符，表格上下另有独立间距。
         nextListTable = canSpace && !line.trim() ? listTableAt(index + 1) : null;
         const besideListTable = !line.trim() && (nextListTable !== null || afterListTable === index);
-        const space = canSpace && blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists, frontmatterEnd, codeEdges });
+        const space = canSpace && blockSpace(lines, index, { inCallout, lists, besideListTable, outerLists, edges });
         if (space) {
           decorations.push(space.range(from, from + line.length));
           spacing.add(index + 1);

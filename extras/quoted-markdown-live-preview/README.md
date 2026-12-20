@@ -81,6 +81,10 @@ One or two blank lines between a heading and ordinary text form one heading gap.
 
 同一列表中两个条目之间的连续两行空白按一处条目间距显示。引用正文与下方标题之间连续两行只有引用符时，也只留一处标题间距。按 Shift+Enter 添加的换行仍可单独编辑。
 
+独立图片、普通代码块、表格和分隔线旁的一行或两行空白只显示一次间距。按 ↑ 或 ↓ 可以跨过留白。代码块里的空行仍可逐行编辑。表格允许省略最外侧的竖线，行内代码中的竖线不会影响正文分段。
+
+One or two blank lines next to images, fenced code, tables and horizontal rules form a single gap. Arrow keys skip the gap while blank lines inside code remain editable. Tables may omit the outer pipes. A pipe inside inline code does not prevent a paragraph break.
+
 在标题下一段的开头按 Shift+Enter，光标只向下移动一行，标题间距保持不变。按 Enter 则另起一段。按退格可以回到原来的位置。
 
 连续按两次 Shift+Enter 后，光标可以停在中间的空行。撤销、重做或删除后再撤销，都会恢复原来的落点。原文件在本机重新打开时，路径和正文都匹配才会恢复这些换行。

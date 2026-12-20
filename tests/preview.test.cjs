@@ -95,9 +95,15 @@ if (localNotes?.length) test("existing notes keep a caret stop between separator
           assert.ok(!heading.test(before) && !heading.test(after));
         } else {
           assert.equal(end.length, 0);
-          const kind = heading.test(before) || heading.test(after) ? "heading" :
-            item.test(before) && item.test(after) ? "list" : "paragraph";
-          if (kind === "paragraph") assert.ok([before, after].some(text => /^\s*>/.test(text) || item.test(text)));
+          const edges = [before, after];
+          const bareTable = after.includes("|") && end.number + 2 <= state.doc.lines &&
+            /^[:| \t-]+$/.test(state.doc.line(end.number + 2).text);
+          const kind = bareTable || edges.some(text => /^ {0,3}\|.*\|\s*$/.test(text)) ? "table" :
+            edges.some(text => /^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(text)) ? "rule" :
+            edges.some(text => heading.test(text)) ? "heading" :
+            edges.some(text => /^ {0,3}(?:~{3,}|\x60{3,})/.test(text)) ? "code" :
+            edges.every(text => item.test(text)) ? "list" : "paragraph";
+          if (kind === "paragraph") assert.ok(edges.some(text => /^\s*>|^ {0,3}(?:!\[|<\/?(?:a|p|img)\b)/i.test(text) || item.test(text)));
           assert.equal(value.spec.widget.className, "paperlive-block-space paperlive-space-" + kind);
         }
         positions.push(to);
@@ -514,6 +520,98 @@ if (localNotes?.length) test("existing pairs of empty lines between paragraphs f
     assert.ok(undo(view));
     assert.ok(view.state.doc.toString() === source);
   });
+});
+
+if (localNotes?.length) test("existing images, code and rules keep one gap and an editable paragraph on Enter", async t => {
+  const { deleteCharBackward, undo, redo } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    const lines = readFileSync(path, "utf8").split(/\r?\n/);
+    const blocks = markdown.parse(lines.join("\n"), {}).filter(token => token.map && token.level === 0);
+    const kind = (token, text) => {
+      if (token.type === "hr") return "rule";
+      if (token.type === "fence" && token.content.trim() && /^(?:py|python|text|sh|bash)?$/.test(token.info.trim())) return "code";
+      if (token.type === "table_open") return "table";
+      if (token.type !== "paragraph_open") return;
+      if (/^ {0,3}!\[.*\]\(.+\)\s*$/.test(text)) return "image";
+      if (/^(?:\p{L}|\[[^\]]+\]\()[^|]*$/u.test(text)) return "text";
+    };
+    for (let i = 1; i < blocks.length; i++) {
+      const left = blocks[i - 1], right = blocks[i];
+      const gap = left.map[1], start = left.map[0];
+      if (right.map[0] !== gap + 2 || lines[gap] || lines[gap + 1]) continue;
+      const a = kind(left, lines[gap - 1]), b = kind(right, lines[gap + 2]);
+      if (!a || !b || (a === "text" && b === "text")) continue;
+      const name = a + " to " + b;
+      if (!samples.has(name)) samples.set(name, { a, b, gap: gap - start + 1,
+        source: lines.slice(start, right.map[1]).join("\n") });
+    }
+  }
+  if (!samples.size) return t.skip("No matching blocks with two blank lines");
+  for (const [name, { a, b, gap, source }] of samples) await t.test(name, t => {
+    const view = mountEditor(t, source);
+    const move = anchor => view.dispatch({ selection: { anchor } });
+    const index = () => view.state.field(plugin.previewField).index;
+    const kind = ["table", "rule", "code"].find(name => a === name || b === name) ?? "paragraph";
+    const spaces = () => view.contentDOM.querySelectorAll(".paperlive-space-" + kind);
+    const doc = view.state.doc;
+    assert.ok(index().spacing.has(gap) && index().spacing.has(gap + 1));
+    assert.equal(spaces().length, 1);
+    for (const number of [gap, gap + 1]) {
+      move(doc.line(number).from);
+      assert.equal(spaces().length, 0);
+      move(0);
+      assert.equal(spaces().length, 1);
+    }
+    assert.ok(doc === view.state.doc);
+    if (a !== "text" && b !== "text") return;
+    const anchor = a === "text" ? doc.line(gap - 1).to : doc.line(gap + 2).from;
+    for (const shiftKey of [false, true]) {
+      move(anchor);
+      assert.ok(pressReturn(view, { shiftKey }));
+      assert.ok(undo(view) && redo(view));
+      const first = a === "text" ? gap + (shiftKey ? 1 : 2) : gap;
+      assert.ok(index().spacing.has(first) && index().spacing.has(first + 1));
+      assert.ok(!index().spacing.has(a === "text" ? first - 1 : first + 2));
+      assert.equal(spaces().length, 1);
+      assert.ok(deleteCharBackward(view));
+      assert.ok(view.state.doc.toString() === source);
+      assert.equal(view.state.selection.main.head, anchor);
+    }
+  });
+});
+
+if (localNotes?.length) test("pipes in existing code spans stay editable while open-sided tables keep their own margins", t => {
+  let code = 0, tables = 0;
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    if (!text.includes("|")) continue;
+    const lines = text.split("\n");
+    const state = editor(text);
+    const index = state.field(plugin.previewField).index;
+    for (const token of markdown.parse(text, {})) {
+      if (token.level !== 0 || !token.map) continue;
+      const [start, end] = token.map;
+      if (token.type === "paragraph_open" && start + 1 === end &&
+          /^\x60[^|\x60]+\|[^\x60]+\x60[^|]*$/.test(lines[start])) {
+        assert.equal(index.body[start], 1);
+        code++;
+      }
+      if (token.type !== "table_open" || lines[start].trimEnd().endsWith("|")) continue;
+      for (const number of [start, end + 1]) {
+        if (lines[number - 1] !== "" || number <= 1 || number >= lines.length) continue;
+        const anchor = state.doc.line(number).from;
+        let margin;
+        index.decorations.between(anchor, anchor, (from, to, value) => {
+          if (value.spec.reveal === "spacing") margin = value.spec.widget.className;
+        });
+        assert.equal(margin, "paperlive-block-space paperlive-space-table");
+        tables++;
+      }
+    }
+    assert.ok(state.doc.toString() === text);
+  }
+  t.diagnostic(code + " paragraphs with inline pipes, " + tables + " open-sided table margins");
 });
 
 if (localNotes?.length) test("paired list and quoted heading gaps keep new lines editable", async t => {
