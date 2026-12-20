@@ -13,6 +13,8 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 两行正文之间没有空行，在上一行末尾按 Enter | 光标停在新建的空段。再按 ↓ 到原来的下一行，按退格只撤掉新分段 |
 | 在正文的空格前按 Enter | 保留空格，即使下一段从数字或括号开始，也能按一次退格合并。若后半句变成列表，刚插入的分段也能一次退回 |
 | 正文中按 Shift+Enter | 在段内换行，写入一个换行符，保持正常行高 |
+| 在同一行的粗体、斜体、下划线或行内代码中间按 Enter 或 Shift+Enter | 两侧分别保留格式。连续换行时，起始标记跟随后面的文字，空行里不留下单独的星号或反引号 |
+| 在新段开头按退格 | 一次合并刚拆开的文字和自动补上的标记。改动分隔处的标记或重开笔记后，按普通 Markdown 编辑 |
 | 打开两段正文之间有两个空行的笔记 | 显示一份段间距，方向键一次跨过。按退格合并段落时会删除整个分隔。主动用 Shift+Enter 插入的换行仍可停留 |
 | 引用的正文中按 Enter | 在同层引用内另起一段，分隔行保留对应数量的 `>` |
 | 引用的正文中按 Shift+Enter | 直接续写下一行，自动保留原有引用前缀。新行和自动折行都与正文左侧对齐 |
@@ -47,6 +49,10 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | Option / Alt + 单击嵌套表格 | 展开整张表的 Markdown，可调整列对齐或增减行列 |
 
 In Live Preview, Enter starts a paragraph and Shift+Enter adds a single line break. Both keys preserve the current quote depth. Backspace joins consecutive lines at the same depth in one step. On an empty quoted line, Enter uses Obsidian's built-in behavior.
+
+Enter and Shift+Enter preserve paired emphasis, underline and inline code when splitting within a word on the same line. Repeated breaks keep the opening markers with the following text. Backspace removes one break at a time and joins the formatting on the last one. Editing the delimiters or reopening the file ends this behavior.
+
+自动补标记只处理同一行内能明确配对的格式。紧贴空格的强调、会拼出四个星号或下划线的嵌套、链接和公式内部都保留原来的标记。
 
 Pressing Enter on either side of an existing line break keeps that break. The new paragraph stays editable, and Backspace removes it in one step. Reading View preserves consecutive spaces between words in paragraphs and list items.
 

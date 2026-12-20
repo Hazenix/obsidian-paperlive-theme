@@ -1754,6 +1754,68 @@ const softReturn = StateEffect.define({
   map: (position, changes) => changes.mapPos(position, 1, MapMode.TrackAfter) ?? undefined,
 });
 
+// 只合并本次编辑实际插入的标记。用户改动标记、换行或引用前缀后立即撤掉合并范围，
+// 不根据相邻段落恰好使用相同格式来推断它们以前属于一段。
+function mapFormatSplit(range, changes) {
+  if (changes.touchesRange(range.from + 1, range.to - 1)) return undefined;
+  return { ...range, from: changes.mapPos(range.from, 1), to: changes.mapPos(range.to, -1) };
+}
+const formatSplit = StateEffect.define({ map: mapFormatSplit });
+
+// 连续换行时，只有首尾两处有格式标记。中间每个换行仍有自己的光标落点。
+function splitBoundaries(split) {
+  let start = split.from;
+  return split.gaps.map((length, i) => {
+    const from = start;
+    start += length + (i === 0 ? split.close : 0) + (i === split.gaps.length - 1 ? split.open : 0);
+    return paragraphBoundary.range(from, start);
+  });
+}
+
+function keepFormatSplits(transaction, previous, index) {
+  if (!index) return;
+  const splits = [];
+  for (const range of previous?.formatSplits ?? []) {
+    const mapped = mapFormatSplit(range, transaction.changes);
+    if (mapped) splits.push(mapped);
+  }
+  for (const effect of transaction.effects) {
+    if (effect.is(formatSplit)) splits.push(effect.value);
+  }
+  if (!splits.length) return;
+  index.formatSplits = splits;
+  index.boundaries = index.boundaries.update({ add: splits.flatMap(splitBoundaries), sort: true });
+}
+
+// 只缩短编辑器原本要删的范围。还有空行时，两侧文字仍需要各自的格式标记。
+function joinFormatBreak(transaction, field) {
+  const { startState, changes } = transaction;
+  const { main, ranges } = startState.selection;
+  if (!main.empty || ranges.length !== 1 ||
+      !(transaction.isUserEvent("delete.backward") || transaction.isUserEvent("delete.forward"))) return transaction;
+  const split = startState.field(field, false)?.index.formatSplits?.find(range =>
+    range.gaps.length > 1 && range.from <= main.head && main.head <= range.to);
+  if (!split) return transaction;
+  let removed, count = 0;
+  changes.iterChanges((from, to, start, end) => {
+    count++;
+    if (start === end) removed = { from, to };
+  });
+  if (count !== 1 || !removed) return transaction;
+  const i = splitBoundaries(split).findIndex(range => range.from === removed.from && range.to === removed.to);
+  if (i < 0) return transaction;
+  const from = removed.from + (i === 0 ? split.close : 0);
+  const gaps = split.gaps.filter((_, index) => index !== i);
+  const next = { ...split, gaps, to: split.to - split.gaps[i] };
+  return {
+    changes: { from, to: from + split.gaps[i] },
+    selection: { anchor: i === gaps.length ? next.to : removed.from },
+    effects: [...transaction.effects, formatSplit.of(next)],
+    scrollIntoView: true,
+    userEvent: transaction.isUserEvent("delete.backward") ? "delete.backward" : "delete.forward",
+  };
+}
+
 // 两个换行组成一个段落边界。中间行用块控件表示，方向键按可见文本行移动，保留原来的列。
 class ParagraphGap extends WidgetType {
   toDOM(view) {
@@ -1813,6 +1875,7 @@ function startsBlock(text) {
 }
 
 const imageMarkup = /!(?:\[\[[^\]]+\]\]|\[(?:\\.|[^\[\]\\]|\[[^\[\]]*\])*\]\((?:\\.|[^()\\]|\([^()]*\))+\))/;
+const inlineImages = new RegExp(imageMarkup.source, "g");
 const singleImage = new RegExp("^(?:[ \\t]*>[ \\t]?)*[ \\t]*" + imageMarkup.source + "[ \\t]*$");
 // 一段只有图片时共享一份段间距。四列以上可能是缩进代码，多图仍保留行内排列。
 const imageParagraph = new RegExp("^ {0,3}(?:" + imageMarkup.source + "[ \\t]*)+$");
@@ -1978,13 +2041,15 @@ function mapSoftReturns(previous, transaction) {
   return breaks;
 }
 
-// 历史记录会还原换行符，但两个换行符也可能是段落。仅给被删掉的软换行
-// 附上逆操作。撤销插入时也会走这里，因此重做时能恢复同一个光标落点。
-function restoreSoftReturns(transaction, field) {
+// 历史记录只还原文字，另行恢复换行的种类和分段时成对插入的标记。
+function restoreBreaks(transaction, field) {
   const effects = [];
-  const previous = transaction.startState.field(field, false)?.index.softReturns;
-  if (!transaction.docChanged || !previous?.size) return effects;
-  for (const position of previous) {
+  const previous = transaction.startState.field(field, false)?.index;
+  if (!transaction.docChanged || !previous) return effects;
+  for (const range of previous.formatSplits ?? []) {
+    if (!mapFormatSplit(range, transaction.changes)) effects.push(formatSplit.of(range));
+  }
+  for (const position of previous.softReturns) {
     if (transaction.changes.mapPos(position, 1, MapMode.TrackAfter) === null) {
       effects.push(softReturn.of(position));
     }
@@ -2132,6 +2197,62 @@ function nextQuotedMarker(item) {
   return item.lead.replace(/\d+/, digits => String(item.ordinal + 1).padStart(digits.length, "0"));
 }
 
+// 普通分段会中断 Markdown 强调，代码里的单换行也会被解析为空格。
+// 只在按键所在行检查完整的标记对。双链、链接目标和公式不参与强调配对。
+function splitFormatting(text, from, to) {
+  if (!/[*_\x60]|<u>/i.test(text)) return null;
+  let code = "", protectedRange = false;
+  const mask = (raw, at) => {
+    if (from < at + raw.length && to > at) protectedRange = true;
+    return ".".repeat(raw.length);
+  };
+  const visible = text.replace(inlineImages, mask).replace(linkLiterals, (raw, ticks, at) => {
+    if (!ticks) return mask(raw, at);
+    if (from < at + raw.length && to > at) {
+      if (ticks.length > 2 || from <= at + ticks.length || to >= at + raw.length - ticks.length ||
+          text[from - 1] === "\x60" || text[to] === "\x60") protectedRange = true;
+      else code = ticks;
+    }
+    return ".".repeat(raw.length);
+  }).replace(inlineLink, (raw, label, at) => mask(raw, at));
+  if (protectedRange) return null;
+  const stack = [], pairs = [];
+  const emphasis = !/[\s\\*_]/.test(visible[from - 1]) && !/[\s*_]/.test(visible[to]);
+  for (const match of visible.matchAll(/(?<![\\*])\*+|(?<![\\_])_+|(?<!\\)<\/?u>/gi)) {
+    const marker = match[0], at = match.index;
+    const tag = marker.startsWith("<");
+    let canOpen = tag && marker[1] !== "/", canClose = tag && marker[1] === "/";
+    if (!tag) {
+      if (!emphasis || marker.length > 3) continue;
+      // 按 CommonMark 的左右边界判断开闭，避免把标识符里的下划线当成斜体。
+      const before = visible[at - 1] ?? " ", after = visible[at + marker.length] ?? " ";
+      const prevPunct = /[\p{P}\p{S}]/u.test(before), nextPunct = /[\p{P}\p{S}]/u.test(after);
+      const prevSpace = /\s/.test(before), nextSpace = /\s/.test(after);
+      const left = !nextSpace && (!nextPunct || prevSpace || prevPunct);
+      const right = !prevSpace && (!prevPunct || nextSpace || nextPunct);
+      canOpen = left && (marker[0] !== "_" || !right || prevPunct);
+      canClose = right && (marker[0] !== "_" || !left || nextPunct);
+    }
+    // 文件名通配符等未配对的星号属于文字，不能挡住外层斜体的结束标记。
+    const matchAt = canClose ? stack.findLastIndex(entry =>
+      tag ? entry.marker.startsWith("<") : entry.marker === marker) : -1;
+    if (matchAt >= 0) {
+      const open = stack[matchAt];
+      stack.length = matchAt;
+      if (open.start < from && to < at) pairs.push({ open: open.marker, close: marker });
+    } else if (canOpen) {
+      stack.push({ marker, start: at + marker.length });
+    }
+  }
+  if (!pairs.length && !code) return null;
+  const close = code + pairs.map(pair => pair.close).join("");
+  const open = pairs.reverse().map(pair => pair.open).join("") + code;
+  // 同一标记嵌套时，四个连续星号可能变成分隔线或纯文本。只记录换行和列表前缀，
+  // 仍允许一次退格回到原文，不替用户改写已存在的强调标记。
+  if (/\*{4}|_{4}/.test(open)) return { close: "", open: "" };
+  return { close, open };
+}
+
 function handleReturn(event, view, field) {
   if (event.key !== "Enter" || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey ||
       event.isComposing || event.keyCode === 229 || view.composing) return false;
@@ -2147,10 +2268,13 @@ function handleReturn(event, view, field) {
   const item = index.quotedItems.get(line.number);
   const prefixLength = item ? quoteMarker.exec(line.text)[0].length : index.quotedText[line.number - 1];
   const start = line.from + prefixLength + (item?.width ?? 0);
-  if (to > line.to || from < start || (!prefixLength && !index.body[line.number - 1])) return false;
+  // 刚被拆开的模型特殊标记可能只剩下半边，竖线不再能通过普通段落的检查。
+  const previous = from === to && index.formatSplits?.find(split =>
+    split.to === from && from === start + split.open);
+  if (to > line.to || from < start || (!previous && !prefixLength && !index.body[line.number - 1])) return false;
 
   const prefix = line.text.slice(0, prefixLength);
-  let replaceFrom = from, insert;
+  let replaceFrom = from, replaceTo = to, insert;
   if (item) {
     if (event.shiftKey) {
       // 紧跟在 > 后的一个空格由引用语法占用，不计入列表缩进。
@@ -2169,14 +2293,24 @@ function handleReturn(event, view, field) {
     const nextLine = quote ? "\n" + quote + " " : "\n";
     insert = event.shiftKey ? nextLine : "\n" + quote + nextLine;
   }
-  // Markdown 的段落不能共用一对行内 HTML 标签。
-  const underline = leadingUnderline.exec(line.text.slice(start - line.from));
-  if (underline && from > start + 3 && to < start + underline[0].length - 4) {
-    insert = "</u>" + insert + "<u>";
-  }
   const effects = [];
+  if (previous) {
+    // 在自动补上的起始标记之前继续换行，避免空行留下孤立的星号或反引号。
+    replaceFrom = replaceTo = from - previous.open;
+    effects.push(formatSplit.of({ ...previous, to: from + insert.length, gaps: [...previous.gaps, insert.length] }));
+  } else {
+    const content = line.text.slice(start - line.from);
+    const format = splitFormatting(content, from - start, to - start);
+    if (format) {
+      const gap = insert.length;
+      insert = format.close + insert + format.open;
+      effects.push(formatSplit.of({
+        from, to: from + insert.length, close: format.close.length, open: format.open.length, gaps: [gap],
+      }));
+    }
+  }
   if (event.shiftKey) {
-    effects.push(softReturn.of(from + insert.indexOf("\n")));
+    effects.push(softReturn.of(replaceFrom + insert.indexOf("\n")));
   } else if (!item && from === start && line.number > 1 && !index.spacing.has(line.number - 1)) {
     // 在原有单换行后分段，三个换行中只有后两个属于新段落。
     // 若从前往后直接配对，上一行的光标落点会被吞掉，退格也只会删掉一个换行。
@@ -2189,8 +2323,8 @@ function handleReturn(event, view, field) {
     effects.push(softReturn.of(from + insert.length));
   }
   view.dispatch({
-    changes: { from: replaceFrom, to, insert },
-    selection: { anchor: replaceFrom + insert.length },
+    changes: { from: replaceFrom, to: replaceTo, insert },
+    selection: { anchor: replaceFrom + insert.length + (previous?.open ?? 0) },
     effects,
     scrollIntoView: true,
     userEvent: "input",
@@ -2861,6 +2995,7 @@ module.exports = class QuoteListLivePreview extends Plugin {
           const next = build(state, focused, mapSoftReturns(value?.index.softReturns, transaction),
             mapBreakPositions(value?.index.paragraphPairs, transaction.changes));
           keepSplitBoundary(transaction, value?.index, next?.index);
+          keepFormatSplits(transaction, value?.index, next?.index);
           return next;
         }
         if (!value || (!transaction.selection && !focus)) return value;
@@ -2878,8 +3013,8 @@ module.exports = class QuoteListLivePreview extends Plugin {
       ViewPlugin.define(view => new WidgetPreview(view, this)),
       field,
       EditorState.transactionFilter.of(transaction =>
-        verticalMoves.has(transaction.startState) ? landOnText(transaction, field) : transaction),
-      invertedEffects.of(transaction => restoreSoftReturns(transaction, field)),
+        verticalMoves.has(transaction.startState) ? landOnText(transaction, field) : joinFormatBreak(transaction, field)),
+      invertedEffects.of(transaction => restoreBreaks(transaction, field)),
       EditorView.atomicRanges.of(view => view.state.field(field, false)?.index.boundaries ?? Decoration.none),
       Prec.highest(EditorView.domEventHandlers({
         keydown(event, view) {

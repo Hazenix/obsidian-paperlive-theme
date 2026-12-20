@@ -2157,6 +2157,104 @@ if (localNotes?.length) test("vertical navigation leaves images and literal brac
   });
 });
 
+if (localNotes?.length) test("formatted text in existing notes splits and rejoins at the same caret", async t => {
+  const { cursorCharBackward, cursorCharForward, deleteCharBackward, redo, undo } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+      const match = /(?<![\\*_\x60])(\*\*|\*|_|\x60{1,2})([\p{L}\p{N}]{4,})\1(?![*_\x60])/u.exec(line);
+      if (!match || /[<\[|$]/.test(line)) continue;
+      const prefix = /^> (?:- )?/.exec(line)?.[0] ?? "";
+      const kind = (prefix.length > 2 ? "quoted list" : prefix ? "quote" : "body") + " " + match[1];
+      if (samples.has(kind)) continue;
+      const tokens = markdown.parse(line, {});
+      const children = tokens.find(token => token.type === "inline")?.children;
+      if (!children || children.some(token => token.nesting && token.markup !== match[1])) continue;
+      if (!children.some(token => token.markup === match[1] && (token.nesting === 1 || token.type === "code_inline"))) continue;
+      const index = editor(line).field(plugin.previewField).index;
+      if (prefix.length > 2 ? !index.quotedItems.has(1) : prefix ? !index.quotedText[0] : !index.body[0]) continue;
+      samples.set(kind, { line, prefix, marker: match[1], anchor: match.index + match[1].length + 2 });
+    }
+  }
+  if (!samples.size) return t.skip("No paired inline markers in the selected notes");
+  for (const [kind, { line, prefix, marker, anchor }] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, line);
+    const splits = () => view.state.field(plugin.previewField).index.formatSplits?.length ?? 0;
+    for (const shiftKey of [false, true]) {
+      view.dispatch({ selection: { anchor } });
+      assert.ok(pressReturn(view, { shiftKey }));
+      const gap = prefix.length > 2 ? "\n" + (shiftKey ? prefix.replace("-", " ") : prefix) :
+        (shiftKey ? "" : "\n" + prefix.trim()) + "\n" + prefix;
+      const insert = marker + gap + marker;
+      const split = line.slice(0, anchor) + insert + line.slice(anchor);
+      assert.ok(view.state.doc.toString() === split);
+      assert.equal(view.state.selection.main.head, anchor + insert.length);
+      assert.ok(undo(view));
+      assert.ok(view.state.doc.toString() === line);
+      assert.ok(redo(view));
+      // 重建编辑器和手改其中一个标记都应取消自动合并。撤销手改则恢复。
+      assert.equal(splits(), 1);
+      assert.equal(editor(split).field(plugin.previewField).index.formatSplits, undefined);
+      view.dispatch({ changes: { from: anchor, to: anchor + 1 } });
+      assert.equal(splits(), 0);
+      assert.ok(undo(view));
+      assert.equal(splits(), 1);
+      for (const second of [false, true]) {
+        assert.ok(pressReturn(view, { shiftKey: second }));
+        const next = view.state.doc.toString();
+        const open = anchor + marker.length + gap.length;
+        assert.ok(next.startsWith(split.slice(0, open)));
+        assert.ok(next.endsWith(split.slice(open)));
+        assert.ok(!next.slice(open, next.length - split.length + open).includes(marker));
+        assert.ok(deleteCharBackward(view));
+        assert.ok(view.state.doc.toString() === split);
+        assert.equal(view.state.selection.main.head, anchor + insert.length);
+      }
+      assert.ok(cursorCharBackward(view));
+      assert.equal(view.state.selection.main.head, anchor);
+      assert.ok(cursorCharForward(view));
+      assert.equal(view.state.selection.main.head, anchor + insert.length);
+      assert.ok(deleteCharBackward(view));
+      assert.ok(view.state.doc.toString() === line);
+      assert.equal(view.state.selection.main.head, anchor);
+    }
+  });
+});
+
+if (localNotes?.length) test("existing nested formatting survives breaks without styling identifiers or link targets", async t => {
+  const { deleteCharBackward } = require("@codemirror/commands");
+  const samples = new Map();
+  const patterns = [
+    ["underline with bold", /<u>[^<>*]*\*\*(\p{L}{2,})\*\*[^<>]*<\/u>/du, "**</u>", "<u>**"],
+    ["bold with code", /\*\*[^*\x60]*\x60(\w{2,})\x60[^*]*\*\*/d, "\x60**", "**\x60"],
+    ["identifier", /\w+_([a-z]{2,})_\w+/di, "", ""],
+    ["URL", /\[[^\]]+\]\(https?:\/\/[^\s)]*_([a-z]{2,})_[^\s)]*\)/di, "", ""],
+  ];
+  for (const path of localNotes) {
+    for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+      for (const [kind, pattern, close, open] of patterns) {
+        if (samples.has(kind) || (!close && /[*\x60<>]/.test(line))) continue;
+        const match = pattern.exec(line);
+        if (!match || !editor(line).field(plugin.previewField).index.body[0]) continue;
+        const anchor = match.indices[1][0] + 1;
+        samples.set(kind, { line, anchor, close, open });
+      }
+    }
+  }
+  if (!samples.size) return t.skip("No nested markers or literal underscores in the selected notes");
+  for (const [kind, { line, anchor, close, open }] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, line);
+    for (const shiftKey of [false, true]) {
+      view.dispatch({ selection: { anchor } });
+      assert.ok(pressReturn(view, { shiftKey }));
+      const insert = close + (shiftKey ? "\n" : "\n\n") + open;
+      assert.ok(view.state.doc.toString() === line.slice(0, anchor) + insert + line.slice(anchor));
+      assert.ok(deleteCharBackward(view));
+      assert.ok(view.state.doc.toString() === line);
+    }
+  });
+});
+
 if (localNotes?.length) test("Enter inside an existing underline preserves the formatting on both sides", async t => {
   const { deleteCharBackward, undo } = require("@codemirror/commands");
   const samples = new Map();
