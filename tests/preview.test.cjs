@@ -71,7 +71,14 @@ if (localNotes?.length) test("existing notes keep a caret stop between separator
         const after = state.doc.line(end.number + 1).text;
         const heading = /^ {0,3}#{1,6}[ \t]/;
         const item = /^\s*(?:[-+*]|\d+[.)])\s/;
-        if (line.text.endsWith(">")) {
+        if (value.spec.paragraphGap) {
+          assert.equal(line.length, 0);
+          assert.equal(end.length, 0);
+          assert.ok(after.trim());
+          const index = state.field(plugin.previewField).index;
+          assert.ok(index.body[line.number - 2] && index.body[end.number]);
+          assert.ok(index.spacing.has(line.number) && index.spacing.has(end.number));
+        } else if (line.text.endsWith(">")) {
           assert.match(line.text, /^(?:[ \t]*>)+$/);
           assert.equal(end.text, line.text);
           assert.ok(before.startsWith(line.text) && (before === line.text + " " || before.slice(line.length).trim()));
@@ -415,6 +422,53 @@ if (localNotes?.length) test("blank lines after headings and beside lists, quote
         assert.ok(view.state.doc.toString() === text);
       }
     }
+  });
+});
+
+if (localNotes?.length) test("existing pairs of empty lines between paragraphs form one editable boundary", async t => {
+  const { cursorCharBackward, cursorCharForward, deleteCharBackward, undo, redo } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    const source = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    const paragraphs = /^(\p{L}[^\n|]*)\n\n\n(\p{L}[^\n|]*)$/gmu;
+    for (const pair of source.matchAll(paragraphs)) {
+      const name = pair[1].includes("](") ? "link" : "plain";
+      if (!samples.has(name)) samples.set(name, pair);
+    }
+    if (samples.size === 2) break;
+  }
+  if (!samples.size) return t.skip("No paragraphs separated by two empty lines");
+  for (const [kind, [source, before, after]] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, source);
+    const left = before.length, right = left + 3;
+    const move = anchor => view.dispatch({ selection: { anchor } });
+    const rows = () => view.contentDOM.querySelectorAll(".cm-line").length;
+    const at = () => view.state.selection.main.head;
+    assert.equal(rows(), 2);
+    move(left);
+    assert.ok(cursorCharForward(view));
+    assert.equal(at(), right);
+    assert.ok(cursorCharBackward(view));
+    assert.equal(at(), left);
+    for (const side of [left, right]) {
+      for (const shiftKey of [false, true]) {
+        move(side);
+        assert.ok(pressReturn(view, { shiftKey }));
+        assert.equal(at(), side + (shiftKey ? 1 : 2));
+        assert.equal(rows(), 3);
+        assert.ok(undo(view) && redo(view));
+        assert.equal(rows(), 3);
+        assert.ok(deleteCharBackward(view));
+        assert.equal(at(), side);
+        assert.ok(view.state.doc.toString() === source);
+        assert.equal(rows(), 2);
+      }
+    }
+    move(right);
+    assert.ok(deleteCharBackward(view));
+    assert.ok(view.state.doc.toString() === before + after);
+    assert.ok(undo(view));
+    assert.ok(view.state.doc.toString() === source);
   });
 });
 

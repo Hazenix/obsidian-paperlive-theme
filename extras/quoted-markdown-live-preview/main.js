@@ -1722,13 +1722,18 @@ function blockSpace(lines, index, { inCallout, lists, besideListTable, outerList
   return spaceDecoration(kind, depth, lists);
 }
 
-// 连按两次 Shift+Enter 与按一次 Enter 的文件内容相同，不向笔记写隐藏字符。
-function mapSoftReturns(previous, transaction) {
+function mapBreakPositions(previous, changes) {
   const breaks = new Set();
   for (const position of previous ?? []) {
-    const mapped = transaction.changes.mapPos(position, 1, MapMode.TrackAfter);
+    const mapped = changes.mapPos(position, 1, MapMode.TrackAfter);
     if (mapped !== null) breaks.add(mapped);
   }
+  return breaks;
+}
+
+// 连按两次 Shift+Enter 与按一次 Enter 的文件内容相同，不向笔记写隐藏字符。
+function mapSoftReturns(previous, transaction) {
+  const breaks = mapBreakPositions(previous, transaction.changes);
   for (const effect of transaction.effects) {
     if (effect.is(softReturn) && effect.value < transaction.newDoc.length &&
         transaction.newDoc.lineAt(effect.value).to === effect.value) breaks.add(effect.value);
@@ -2146,7 +2151,7 @@ function restoreQuoteFormatting(decorations, outer, from, content) {
 }
 
 // 在文档变化时建立一次索引。光标移动只需恢复选区内的源码，不重新扫描长笔记。
-function indexDocument(doc, plugin, notePath, softReturns) {
+function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
   const decorations = [];
   const outer = [];
   const boundaries = [];
@@ -2158,6 +2163,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   const quotedItems = new Map();
   const linkLines = new Set();
   const spacing = new Set();
+  const paragraphPairs = new Set();
   const ambiguous = new Set();
   const headers = new Map();
   const fences = new Map();
@@ -2299,11 +2305,25 @@ function indexDocument(doc, plugin, notePath, softReturns) {
       }
       if (!line && body[index - 1] && index + 1 < lines.length && codeEdges[index + 1] !== 1 &&
           isBodyLine(lines[index + 1]) && canSpace) {
-        // 每对换行只合并一次。其余空行可以正常输入，退格和左右键一次跨过完整的分隔符。
+        // 已有段落之间的两个空行和一个空行呈现相同的间距。Shift+Enter
+        // 新增的行始终可以落笔，不合并文末空行或块级语法旁的空行。
+        // 在分隔符任一侧再按 Enter 时，用原来的位置区分新、旧两段间距。
+        const after = lines[index + 2];
+        const pairedParagraph = lines[index + 1] === "" && after !== undefined && !softReturns.has(start) &&
+          !sections.has(index + 2) && !blocks.has(index + 2) && isBodyLine(after) &&
+          (after !== "" || previousPairs?.has(from) || softReturns.has(start + 1));
+        const end = pairedParagraph ? start : from;
+        const following = pairedParagraph ? after : lines[index + 1];
         body[index] = 0;
-        boundaries.push(textBoundary(lines[index - 1], lines[index + 1], from - 1, from + 1));
-        decorations.push(paragraphGap.range(from));
+        boundaries.push(textBoundary(lines[index - 1], following, from - 1, end + 1));
+        decorations.push(paragraphGap.range(from, end));
         spacing.add(index + 1);
+        if (pairedParagraph) {
+          paragraphPairs.add(from);
+          spacing.add(index + 2);
+          index++;
+          start++;
+        }
         lastSeparator = index;
       } else {
         decorations.push(blankLine.range(from));
@@ -2437,7 +2457,7 @@ function indexDocument(doc, plugin, notePath, softReturns) {
   }
   return {
     decorations: Decoration.set(decorations, true), boundaries: Decoration.set(boundaries),
-    outer: Decoration.set(outer, true), body, textStarts, quotedText, quotedItems, linkLines, softReturns, fences, codeEdges, spacing, headers,
+    outer: Decoration.set(outer, true), body, textStarts, quotedText, quotedItems, linkLines, softReturns, fences, codeEdges, spacing, paragraphPairs, headers,
     notePath, ambiguous: [...ambiguous],
     breakSignature: notePath && ambiguous.size ? layoutFingerprint(text) : null,
   };
@@ -2528,10 +2548,10 @@ module.exports = class QuoteListLivePreview extends Plugin {
     this.lineBreaks = lineBreaks;
     const verticalMoves = new WeakSet();
     const pathOf = state => editorInfoField && state.field(editorInfoField, false)?.file?.path;
-    const build = (state, focused = true, softReturns) => {
+    const build = (state, focused = true, softReturns, previousPairs) => {
       if (!state.field(editorLivePreviewField, false)) return null;
       const path = pathOf(state);
-      const index = indexDocument(state.doc, this, path, softReturns ?? lineBreaks.restore(path, state.doc));
+      const index = indexDocument(state.doc, this, path, softReturns ?? lineBreaks.restore(path, state.doc), previousPairs);
       return previewState(index, state.selection, focused);
     };
     const field = StateField.define({
@@ -2549,7 +2569,8 @@ module.exports = class QuoteListLivePreview extends Plugin {
         }
         if (transaction.docChanged || transaction.reconfigured ||
             Boolean(value) !== Boolean(state.field(editorLivePreviewField, false))) {
-          return build(state, focused, mapSoftReturns(value?.index.softReturns, transaction));
+          return build(state, focused, mapSoftReturns(value?.index.softReturns, transaction),
+            mapBreakPositions(value?.index.paragraphPairs, transaction.changes));
         }
         if (!value || (!transaction.selection && !focus)) return value;
         const moving = transaction.selection && verticalMoves.has(transaction.startState);
