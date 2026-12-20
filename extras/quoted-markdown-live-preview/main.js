@@ -2068,11 +2068,30 @@ function textBoundary(before, after, from, to) {
   return paragraphBoundary.range(from, to);
 }
 
+// 在行内的「 + 」或「 - 」之前回车，后半句会被 Markdown 识别为列表。
+// 仍让刚插入的两个换行可以一次退回。已有列表和再次编辑后的条目沿用原生行为。
+function keepSplitBoundary(transaction, previous, index) {
+  if (!previous || !index || (!transaction.isUserEvent("input") && !transaction.isUserEvent("redo"))) return;
+  const { newDoc, newSelection, startState } = transaction;
+  const { head, empty } = newSelection.main;
+  if (!empty || newSelection.ranges.length !== 1 || head < 2) return;
+  const line = newDoc.lineAt(head);
+  if (line.from !== head || !index.spacing.has(line.number - 1) || !listItem.test(line.text)) return;
+  transaction.changes.iterChanges((from, to, start, end, inserted) => {
+    if (end !== head || inserted.length !== 2 || inserted.lines !== 3) return;
+    const origin = startState.doc.lineAt(from);
+    if (previous.body[origin.number - 1] && from > origin.from && to < origin.to) {
+      index.boundaries = index.boundaries.update({ add: [paragraphBoundary.range(start, end)] });
+    }
+  });
+}
+
 // 双链的别名分隔符不属于表格。只放行能确定是行内格式的 HTML。
 function isBodyLine(line, allowIndent = false) {
   if (!line) return true;
-  // 顶层段落允许少量前导空格。列表续行、标签属性和四列缩进代码不参与。
-  if (allowIndent && /^[ \u00a0]{1,3}(?=\p{L})(?![\w:-]+\s*=)/u.test(line)) line = line.trimStart();
+  // 从中英文间的空格前分段时，下一段也可能从数字、括号或运算符开始。
+  // 只在判断语法时跳过顶层缩进，保留原文。标签属性、列表续行和缩进代码仍交给宿主。
+  if (allowIndent && /^[ \u00a0]{1,3}(?=\S)(?![\w:-]+\s*=\s*["'{])/.test(line)) line = line.trimStart();
   if (/^(?:\s|>|#{1,6}(?:\s|$)|[-+*](?:\s|$)|\d+[.)](?:\s|$)|\$\$|\\\[|\\\]|!\[|\[.+?\]:)/.test(line)) return false;
   if (line.startsWith("<") && !leadingUnderline.test(line)) return false;
   if (line.includes("|")) {
@@ -2839,8 +2858,10 @@ module.exports = class QuoteListLivePreview extends Plugin {
         }
         if (transaction.docChanged || transaction.reconfigured ||
             Boolean(value) !== Boolean(state.field(editorLivePreviewField, false))) {
-          return build(state, focused, mapSoftReturns(value?.index.softReturns, transaction),
+          const next = build(state, focused, mapSoftReturns(value?.index.softReturns, transaction),
             mapBreakPositions(value?.index.paragraphPairs, transaction.changes));
+          keepSplitBoundary(transaction, value?.index, next?.index);
+          return next;
         }
         if (!value || (!transaction.selection && !focus)) return value;
         const moving = transaction.selection && verticalMoves.has(transaction.startState);

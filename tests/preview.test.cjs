@@ -830,6 +830,54 @@ if (localNotes?.length) test("Enter before an existing line break leaves a writa
   });
 });
 
+if (localNotes?.length) test("splitting before a space keeps numbers, punctuation and list markers intact", async t => {
+  const { cursorCharBackward, cursorCharForward, deleteCharBackward, undo, redo } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    const lines = text.split("\n");
+    for (const part of markdown.parse(text, {})) {
+      if (part.type !== "inline" || part.level !== 1 || !part.map || part.map[1] !== part.map[0] + 1 ||
+          part.children.some(child => child.type !== "text")) continue;
+      const line = lines[part.map[0]];
+      if (!/^\p{L}/u.test(line) || /[|<>\\]/.test(line)) continue;
+      for (const match of line.matchAll(/(?<=\S) (?=\S)/g)) {
+        const right = line.slice(match.index + 1);
+        const kind = /^[+-] /.test(right) ? "list" : /^\d/.test(right) && !/^\d+[.)]\s/.test(right) ? "number" :
+          /^\(/.test(right) ? "parenthesis" : /^→/.test(right) ? "arrow" : null;
+        if (kind && !samples.has(kind)) samples.set(kind, { line, at: match.index });
+      }
+    }
+    if (samples.size === 4) break;
+  }
+  if (!samples.size) return t.skip("No matching prose with internal spaces");
+  for (const [kind, { line, at }] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, line);
+    view.dispatch({ selection: { anchor: at } });
+    for (const shiftKey of [true, false]) {
+      const insert = shiftKey ? "\n" : "\n\n";
+      assert.ok(pressReturn(view, { shiftKey }));
+      const check = () => {
+        assert.ok(view.state.doc.toString() === line.slice(0, at) + insert + line.slice(at));
+        assert.equal(view.state.selection.main.head, at + insert.length);
+        const index = view.state.field(plugin.previewField).index;
+        assert.equal(index.spacing.size, Number(!shiftKey));
+        assert.equal(index.body[insert.length], Number(kind !== "list"));
+        assert.ok(cursorCharBackward(view));
+        assert.equal(view.state.selection.main.head, at);
+        assert.ok(cursorCharForward(view));
+        assert.equal(view.state.selection.main.head, at + insert.length);
+      };
+      check();
+      assert.ok(undo(view) && view.state.doc.toString() === line && redo(view));
+      check();
+      assert.ok(deleteCharBackward(view));
+      assert.ok(view.state.doc.toString() === line);
+      assert.equal(view.state.selection.main.head, at);
+    }
+  });
+});
+
 if (localNotes?.length) test("undo and redo preserve soft line stops in existing text and blockquotes", async t => {
   const { undo, redo, cursorCharBackward, cursorCharForward } = require("@codemirror/commands");
   const samples = new Map();
