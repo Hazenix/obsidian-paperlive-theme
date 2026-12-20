@@ -98,12 +98,13 @@ if (localNotes?.length) test("existing notes keep a caret stop between separator
           const edges = [before, after];
           const bareTable = after.includes("|") && end.number + 2 <= state.doc.lines &&
             /^[:| \t-]+$/.test(state.doc.line(end.number + 2).text);
+          const indented = edges.some(text => /^(?: {4}| {0,3}\t)\s*\S/.test(text) && !item.test(text));
           const kind = bareTable || edges.some(text => /^ {0,3}\|.*\|\s*$/.test(text)) ? "table" :
             edges.some(text => /^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(text)) ? "rule" :
             edges.some(text => heading.test(text)) ? "heading" :
-            edges.some(text => /^ {0,3}(?:~{3,}|\x60{3,})/.test(text)) ? "code" :
+            indented || edges.some(text => /^ {0,3}(?:~{3,}|\x60{3,})/.test(text)) ? "code" :
             edges.every(text => item.test(text)) ? "list" : "paragraph";
-          if (kind === "paragraph") assert.ok(edges.some(text => /^\s*>|^ {0,3}(?:!\[|<\/?(?:a|p|img)\b)/i.test(text) || item.test(text)));
+          if (kind === "paragraph") assert.ok(edges.some(text => /^\s*>|^ {0,3}(?:!\[|<\/?[a-z])/i.test(text) || item.test(text)));
           assert.equal(value.spec.widget.className, "paperlive-block-space paperlive-space-" + kind);
         }
         positions.push(to);
@@ -532,6 +533,8 @@ if (localNotes?.length) test("existing images, code and rules keep one gap and a
       if (token.type === "hr") return "rule";
       if (token.type === "fence" && token.content.trim() && /^(?:py|python|text|sh|bash)?$/.test(token.info.trim())) return "code";
       if (token.type === "table_open") return "table";
+      const closingTag = /^<\/(table|tip)>\s*$/i.exec(text);
+      if (closingTag) return "html " + closingTag[1];
       if (token.type !== "paragraph_open") return;
       if (/^ {0,3}!\[.*\]\(.+\)\s*$/.test(text)) return "image";
       if (/^(?:\p{L}|\[[^\]]+\]\()[^|]*$/u.test(text)) return "text";
@@ -553,7 +556,18 @@ if (localNotes?.length) test("existing images, code and rules keep one gap and a
     const move = anchor => view.dispatch({ selection: { anchor } });
     const index = () => view.state.field(plugin.previewField).index;
     const kind = ["table", "rule", "code"].find(name => a === name || b === name) ?? "paragraph";
-    const spaces = () => view.contentDOM.querySelectorAll(".paperlive-space-" + kind);
+    // 长 HTML 表格的最后一行可能还没有进入视口。检查实际提供给编辑器的装饰。
+    const spaces = () => {
+      const result = [];
+      const [visible] = view.state.facet(EditorView.decorations);
+      visible.between(0, view.state.doc.length, (from, to, value) => {
+        if (value.spec.widget?.className === "paperlive-block-space paperlive-space-" + kind) result.push([from, to]);
+      });
+      if (view.viewport.from === 0 && view.viewport.to === view.state.doc.length) {
+        assert.equal(view.contentDOM.querySelectorAll(".paperlive-space-" + kind).length, result.length);
+      }
+      return result;
+    };
     const doc = view.state.doc;
     assert.ok(index().spacing.has(gap) && index().spacing.has(gap + 1));
     assert.equal(spaces().length, 1);
@@ -1300,6 +1314,42 @@ if (localNotes?.length) test("split quote prefixes and inline generic types keep
     return;
   }
   t.skip("No quoted list with an underlined generic type found");
+});
+
+if (localNotes?.length) test("existing indented code is literal, loses only the structural indent and stays editable", t => {
+  let blocks = 0, rows = 0;
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    const expected = new Map();
+    for (const token of markdown.parse(text, {})) {
+      if (token.type !== "code_block" || token.level !== 0) continue;
+      const [start, end] = token.map;
+      const content = token.content.split("\n");
+      for (let row = start; row < end; row++) {
+        expected.set(row, { code: content[row - start], first: row === start, last: row === end - 1 });
+      }
+      blocks++;
+    }
+    const state = editor(text);
+    const index = state.field(plugin.previewField).index;
+    index.decorations.between(0, state.doc.length, (from, to, value) => {
+      const line = state.doc.lineAt(from);
+      if (value.spec.class?.includes("paperlive-indented-code")) {
+        const row = expected.get(line.number - 1);
+        assert.ok(row, "Unexpected code at line " + line.number);
+        assert.equal(value.spec.class.includes("paperlive-code-first"), row.first);
+        assert.equal(value.spec.class.includes("paperlive-code-last"), row.last);
+        assert.ok(state.sliceDoc(index.textStarts[line.number - 1], line.to) === row.code);
+        assert.equal(index.body[line.number - 1], 0);
+        assert.ok(!index.spacing.has(line.number));
+        expected.delete(line.number - 1);
+        rows++;
+      }
+    });
+    assert.equal(expected.size, 0);
+    assert.ok(state.doc.toString() === text);
+  }
+  t.diagnostic(blocks + " indented blocks, " + rows + " literal rows");
 });
 
 if (localNotes?.length) test("vertical arrows cross ordinary code fences without stopping on separators", async t => {

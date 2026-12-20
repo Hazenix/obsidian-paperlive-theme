@@ -85,6 +85,10 @@ One or two blank lines between a heading and ordinary text form one heading gap.
 
 One or two blank lines next to images, fenced code, tables and horizontal rules form a single gap. Arrow keys skip the gap while blank lines inside code remain editable. Tables may omit the outer pipes. A pipe inside inline code does not prevent a paragraph break.
 
+空行之后或文档开头的四列缩进代码会按整块排版。编辑器只收起开头的四列缩进，额外的缩进和代码内部空行照常显示。用左箭头移入行首可以编辑缩进。列表续行保留原来的层级。
+
+Indented code at the top level uses the same layout as fenced code. Only the four columns that mark the block are folded. Move left into the prefix to edit it. Extra indentation, blank lines inside code and list continuations are preserved.
+
 在标题下一段的开头按 Shift+Enter，光标只向下移动一行，标题间距保持不变。按 Enter 则另起一段。按退格可以回到原来的位置。
 
 连续按两次 Shift+Enter 后，光标可以停在中间的空行。撤销、重做或删除后再撤销，都会恢复原来的落点。原文件在本机重新打开时，路径和正文都匹配才会恢复这些换行。

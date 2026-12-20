@@ -1063,14 +1063,37 @@ function quotePrefix(depth, indent = 0) {
   return new RegExp("^(?:[ \\t]*>[ \\t]?){" + depth + "}" + (indent ? " {0," + indent + "}" : ""));
 }
 
+const codeIndentPrefix = /^(?: {4}| {0,3}\t)/;
+
 // 编辑和阅读共用代码区间。未闭合的引用围栏在离开引用时结束，不能遮住后续正文。
 function codeSections(lines) {
   const sections = new Map();
   let offset = 0;
+  let listIndent = 0;
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
     const from = offset;
     offset += line.length + 1;
+    // 缩进代码不能打断段落。列表的缩进属于条目，不能当作顶层代码。
+    const indentWidth = indentColumns(line);
+    if (line.trim() && indentWidth < listIndent) listIndent = 0;
+    if (!listIndent && indentWidth < 4) {
+      const marker = /^ {0,3}(?:[-+*]|\d+[.)])[ \t]/.exec(line);
+      if (marker) listIndent = marker[0].length;
+    }
+    if (!listIndent && indentWidth >= 4 && line.trim() && (!index || !lines[index - 1].trim())) {
+      // 代码中间的空行逐行保留，末尾的空行留给相邻块计算间距。
+      let lastIndex = index;
+      for (let next = index + 1; next < lines.length; next++) {
+        if (!lines[next].trim()) continue;
+        if (!codeIndentPrefix.test(lines[next])) break;
+        lastIndex = next;
+      }
+      for (let next = index + 1; next <= lastIndex; next++) offset += lines[next].length + 1;
+      sections.set(index, { from, to: offset - 1, lastIndex, indented: true });
+      index = lastIndex;
+      continue;
+    }
     const frontmatter = index === 0 && /^---[ \t]*$/.test(line);
     const opening = /^([ \t]*(?:>[ \t]*)*)(`{3,}|~{3,})[ \t]*([^\s]*)/.exec(line);
     if (!frontmatter && !opening) continue;
@@ -1688,13 +1711,15 @@ function imageEdge(lines, row, first) {
 }
 
 // 分隔行有一行或两行时，按同一套优先级确定两端块所需的间距。
-function outerGap(lines, left, right, { codeEdges, frontmatterEnd }) {
+function outerGap(lines, left, right, { codeEdges, indentedEdges, frontmatterEnd }) {
   const before = lines[left], after = lines[right];
   if (isTableEdge(lines, left, false) || isTableEdge(lines, right, true)) return "table";
   if (isDivider(lines, left, frontmatterEnd) || isDivider(lines, right, frontmatterEnd)) return "rule";
   if (headingStart.test(before) || headingStart.test(after)) return "heading";
-  if (codeEdges[left] === -1 || codeEdges[right] === 1) return "code";
+  if (codeEdges[left] === -1 || codeEdges[right] === 1 || indentedEdges.has(left) || indentedEdges.has(right)) return "code";
   if (imageEdge(lines, left, false) || imageEdge(lines, right, true)) return "paragraph";
+  // 只处理独占一行的结束标签之后的空白。标签内的缩进和提示块内容仍由宿主处理。
+  if (/^ {0,3}<\/(?:table|details|figure|section|aside|div|tip)>\s*$/i.test(before)) return "paragraph";
   return null;
 }
 
@@ -1719,7 +1744,8 @@ function pairedBlockSpace(lines, index, nextFrom, softReturns, quote, outerLists
   if (!line) {
     kind = outerGap(lines, index - 1, index + 2, edges);
     if (kind && after.trim()) {
-      if (indentColumns(after) >= 4 || indentColumns(before) >= 4) return null;
+      if ((indentColumns(after) >= 4 && !edges.indentedEdges.has(index + 2)) ||
+          (indentColumns(before) >= 4 && !edges.indentedEdges.has(index - 1))) return null;
       return kind;
     }
     if (outerLists.length && listItem.test(before) && listItem.test(after) &&
@@ -2248,12 +2274,18 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
   const sections = codeSections(lines);
   // 与正文不同，围栏旁的 Markdown 空行只提供块间距。保留块内空行的光标落点。
   const codeEdges = new Int8Array(lines.length);
+  // 单行缩进代码同时是首尾行，本身可编辑，不能像围栏一样跳过。
+  const indentedEdges = new Set();
   for (const [first, section] of sections) {
+    if (section.indented) {
+      indentedEdges.add(first);
+      indentedEdges.add(section.lastIndex);
+    }
     if (!section.ordinary) continue;
     codeEdges[first] = 1;
     codeEdges[section.lastIndex] = -1;
   }
-  const edges = { frontmatterEnd: sections.get(0)?.lastIndex, codeEdges };
+  const edges = { frontmatterEnd: sections.get(0)?.lastIndex, codeEdges, indentedEdges };
   const blocks = indexBlocks(lines, sections);
   const formulas = findMath(text, sections);
   let formulaIndex = 0;
@@ -2309,7 +2341,18 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
     const item = quote && !inCallout ? quotedItem(content, listColumns, soft) : null;
     const section = sections.get(index);
     if (section) {
-      if (section.preview) {
+      if (section.indented) {
+        let at = from;
+        for (let row = index; row <= section.lastIndex; row++) {
+          const indent = codeIndentPrefix.exec(lines[row])?.[0].length ?? 0;
+          const classes = "paperlive-indented-code" + (row === index ? " paperlive-code-first" : "") +
+            (row === section.lastIndex ? " paperlive-code-last" : "");
+          decorations.push(Decoration.line({ class: classes }).range(at));
+          textStarts[row] = at + indent;
+          if (indent) decorations.push(headingMarker.range(at, at + indent));
+          at += lines[row].length + 1;
+        }
+      } else if (section.preview) {
         if (!inCallout) addFences(index, section);
         decorations.push(Decoration.replace({
           block: true,
