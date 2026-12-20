@@ -537,18 +537,15 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
   margin-inline-end: 0.25em;
 }
 
-/* 星号、加号与短横线的字宽各异。限定标记所占的列宽，正文才能与续行对齐。 */
+/* 标记末尾的真实空格是新条目的输入位置。外层必须保留行内文本流，
+   否则 Flex 会折叠只有空格的匿名项，拼音首字母可能落进透明的圆点里。 */
 .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-list-line:not(.HyperMD-task-line, .HyperMD-codeblock, .HyperMD-quote) .cm-formatting-list-ul:has(.list-bullet) {
-  display: inline-flex;
-  box-sizing: border-box;
-  /* Obsidian 把无序标记后的空格放在控件外，预留这一个空格的位置。 */
-  width: calc(var(--list-indent) - var(--list-marker-space, 0.25em));
   padding-inline-start: 0;
-  text-indent: 0;
+  margin-inline-end: 0;
 
   .list-bullet {
-    flex: 0 0 var(--list-indent);
-    margin-inline-end: 0;
+    width: calc(var(--list-indent) - 2 * var(--list-marker-space, 0.25em));
+    margin-inline: calc(0.5 * var(--list-marker-space, 0.25em));
   }
 }
 

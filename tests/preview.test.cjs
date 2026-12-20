@@ -2551,6 +2551,29 @@ test("blank rows beside lists, quotes and tables stay editable as the caret move
   }
 });
 
+test("empty bullet markers keep their trailing space in the inline text flow for IME input", () => {
+  // Obsidian 把真实空格和圆点放在同一层。若这里变成 Flex，空白匿名项会被丢弃，
+  // 浏览器在组合输入时可能把首字母插到透明的 .list-bullet 中。
+  const { window } = new JSDOM('<div class="markdown-source-view mod-cm6 is-live-preview">' +
+    '<div class="cm-line HyperMD-list-line HyperMD-list-line-1 cm-active">' +
+    '<span class="cm-formatting cm-formatting-list cm-formatting-list-ul">' +
+    '<span class="list-bullet"></span> </span></div></div>');
+  try {
+    const style = window.document.createElement("style");
+    style.textContent = readFileSync(join(__dirname, "../theme.css"), "utf8");
+    window.document.head.append(style);
+    const marker = window.document.querySelector(".cm-formatting-list-ul");
+    // jsdom 对未声明 display 的 span 返回空串。显式设置初始值，确保确实测试了主题的覆盖。
+    style.sheet.insertRule("span { display: inline; }", 0);
+    for (const depth of [1, 2, 4]) {
+      marker.parentElement.className = "cm-line HyperMD-list-line cm-active HyperMD-list-line-" + depth;
+      assert.equal(window.getComputedStyle(marker).display, "inline");
+    }
+  } finally {
+    window.close();
+  }
+});
+
 test("Enter respects Markdown blocks, suggestions, composition and shortcuts", t => {
   const doc = [
     "---", "key: value", "---", "~~~", "example", "", "code", "~~~", "$$", "x", "$$",
