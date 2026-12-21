@@ -369,9 +369,18 @@ if (localNotes?.length) test("existing quotes split, rejoin and keep structural 
     assert.equal(view.contentDOM.querySelectorAll(".cm-line").length, 4);
     const prefixes = view.contentDOM.querySelectorAll(".cm-line.paperlive-nested-quote .paperlive-quote-prefix");
     assert.deepEqual(Array.from(prefixes, span => span.textContent), [kind === 1 ? ">" : "> ", "> ", "> ", "> "]);
+    for (const prefix of prefixes) assertInputBoundary(view, prefix);
     assert.equal(view.contentDOM.querySelectorAll(".paperlive-space-quoted").length, 0);
   });
 });
+
+// 组合输入需要与透明标记分开。核对分隔节点既不占源码位置，也不引入可复制的字符。
+function assertInputBoundary(view, prefix) {
+  const boundary = prefix.nextElementSibling;
+  assert.ok(boundary && boundary.contentEditable === "false" && boundary.getAttribute("aria-hidden") === "true");
+  assert.equal(boundary.textContent, "");
+  assert.equal(view.posAtDOM(boundary), view.posAtDOM(prefix) + prefix.textContent.length);
+}
 
 if (localNotes?.length) test("existing Python blocks distinguish builtins from methods without changing Prism or copied text", async t => {
   const prism = require("prismjs");
@@ -577,6 +586,50 @@ if (localNotes?.length) test("blank lines after headings and beside lists, quote
         assert.ok(view.state.doc.toString() === text);
       }
     }
+  });
+});
+
+if (localNotes?.length) test("clicking paragraph and block gaps starts at the next visible text", async t => {
+  const samples = new Map();
+  for (const path of localNotes) {
+    const lines = readFileSync(path, "utf8").split(/\r?\n/);
+    for (let i = 2; i < lines.length; i++) {
+      const gap = lines[i - 1];
+      if (gap !== "" && gap !== ">") continue;
+      const prefix = /^(?:> )?(?:#{1,6} |[-*+] |\d+\. )?(?=\p{L})/u.exec(lines[i])?.[0];
+      if (prefix == null) continue;
+      const first = gap === "" && lines[i - 2] === "" ? i - 3 : i - 2;
+      if (!/^(?:> )?\p{L}/u.test(lines[first] ?? "") || lines[first].includes("|") || lines[i].includes("|")) continue;
+      const kind = (i - first === 3 ? "paired " : "") + (prefix || "paragraph");
+      if (samples.has(kind)) continue;
+      const text = lines.slice(first, i + 1).join("\n");
+      const index = editor(text).field(plugin.previewField).index;
+      if (index.spacing.size === i - first - 1) samples.set(kind, { text, width: prefix.length });
+    }
+  }
+  if (!samples.size) return t.skip("No paragraphs with collapsed gaps");
+  for (const [kind, { text, width }] of samples) await t.test(kind, t => {
+    const view = mountEditor(t, text);
+    const { doc } = view.state;
+    const expected = doc.line(doc.lines).from + width;
+    const space = () => view.contentDOM.querySelector(".paperlive-paragraph-break, .paperlive-block-space");
+    const click = shiftKey => {
+      const target = space();
+      const mouse = type => new document.defaultView.MouseEvent(type, {
+        bubbles: true, cancelable: true, button: 0, detail: 1, shiftKey,
+      });
+      target.dispatchEvent(mouse("mousedown"));
+      document.dispatchEvent(mouse("mouseup"));
+    };
+    click(false);
+    assert.equal(view.state.selection.main.head, expected);
+    assert.ok(view.state.selection.main.empty && space());
+    view.dispatch({ selection: { anchor: 1 } });
+    click(true);
+    assert.equal(view.state.selection.main.anchor, 1);
+    assert.equal(view.state.selection.main.head, expected);
+    if (kind.includes("#")) assert.ok(!/^(?:> )?#{1,6} /.test(view.contentDOM.lastElementChild.textContent));
+    assert.ok(view.state.doc === doc && space());
   });
 });
 
@@ -1421,6 +1474,7 @@ if (localNotes?.length) test("quoted lists continue at the same depth and keep s
   for (const [kind, sample] of samples) await t.test(kind, t => {
     const { source, prefix, indent, quote, parent } = sample;
     const view = mountEditor(t, source);
+    assertInputBoundary(view, [...view.contentDOM.lastElementChild.querySelectorAll(".paperlive-list-padding")].at(-1));
     const anchor = source.length;
     view.dispatch({ selection: { anchor } });
     const same = expected => assert.ok(view.state.doc.toString() === expected);
@@ -1688,6 +1742,11 @@ if (localNotes?.length) test("inline equations wrap with both caret buffers and 
     assert.ok(equations.length);
     const runs = () => view.contentDOM.querySelectorAll(".paperlive-math-run");
     assert.equal(runs().length, equations.length);
+    // 整段选中时展开公式会改变折行，鼠标拖动中的终点也会跟着错位。
+    view.dispatch({ selection: { anchor: line.length, head: 0 }, userEvent: "select.pointer" });
+    assert.equal(runs().length, equations.length);
+    assert.equal(view.contentDOM.querySelectorAll(".paperlive-formula-editor").length, equations.length);
+    assert.ok(view.state.sliceDoc(0, line.length) === line);
     for (const [i, widget] of equations.entries()) {
       const run = runs()[i];
       const preview = run.querySelector(".paperlive-formula-editor");

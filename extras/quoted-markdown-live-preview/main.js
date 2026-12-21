@@ -10,6 +10,16 @@ const listPadding = Decoration.mark({ class: "paperlive-list-padding" });
 const hiddenPadding = Decoration.replace({});
 const quotedListPattern = /^([ \t]*)([-+*]|\d{1,9}[.)])([ \t]+|$)/;
 const nestedQuotePrefix = Decoration.mark({ class: "paperlive-quote-prefix" });
+// Chromium 在两个行内节点的交界处可能把整段拼音追加到左侧透明的引用符里。
+// 用零宽控件隔开输入位置，保留可编辑的 > 和空格，不向文档插入占位字符。
+class QuoteInputBoundary extends WidgetType {
+  toDOM(view) {
+    const boundary = view.dom.ownerDocument.createElement("span");
+    boundary.setAttribute("aria-hidden", "true");
+    return boundary;
+  }
+}
+const quoteInput = Decoration.widget({ widget: new QuoteInputBoundary(), side: -1 });
 const quotedHeadingPattern = /^ {0,3}(#{1,6})[ \t]+/;
 const nestedTableLinePattern = /^([ \t]*(?:>[ \t]*)+|[ \t]+)(\|.*\|)[ \t]*$/;
 const tableSeparatorPattern = /^\|(?:[ \t]*:?-{3,}:?[ \t]*\|)+$/;
@@ -2014,8 +2024,45 @@ function joinFormatBreak(transaction, field) {
   };
 }
 
+// WebKit 将段间留白上的点击放到下一段开头。默认的块控件会忽略鼠标，
+// 浏览器有时又把光标留在隐藏的空行，下一次输入就会写错位置。
+function gapSelection(view, event, field) {
+  if (!event.target.matches?.(".paperlive-paragraph-break, .paperlive-block-space")) return null;
+  const { state } = view;
+  const index = state.field(field, false)?.index;
+  if (!index || view.composing || event.target.parentElement !== view.contentDOM) return null;
+  const gap = state.doc.lineAt(view.posAtDOM(event.target));
+  if (!index.spacing.has(gap.number)) return null;
+  const next = blockNeighbor(state.doc, gap.number, 1, index.spacing);
+  if (!next) return null;
+  const row = next.number - 1;
+  let start = index.textStarts[row] || next.from + index.quotedText[row];
+  let initialAnchor = state.selection.main.anchor;
+  // 只指定拖选的起点。移动、滚屏、焦点与选区方向仍由 CodeMirror 管理。
+  return {
+    get(pointer, extend) {
+      const anchor = extend ? initialAnchor : start;
+      if (pointer.target === event.target) return EditorSelection.single(anchor, start);
+      const point = { x: pointer.clientX, y: pointer.clientY };
+      const hit = view.posAndSideAtCoords?.(point, false) ?? { pos: view.posAtCoords(point, false) };
+      return EditorSelection.create([EditorSelection.range(anchor, hit.pos, hit.assoc)]);
+    },
+    update(update) {
+      if (update.docChanged) {
+        start = update.changes.mapPos(start);
+        initialAnchor = update.changes.mapPos(initialAnchor);
+      }
+    },
+  };
+}
+
 // 两个换行组成一个段落边界。中间行用块控件表示，方向键按可见文本行移动，保留原来的列。
 class ParagraphGap extends WidgetType {
+  ignoreEvent(event) {
+    return event.type !== "mousedown" || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey ||
+      !event.target.nextElementSibling?.matches(".cm-line:not(.HyperMD-codeblock, .HyperMD-hr, .HyperMD-task-line)");
+  }
+
   toDOM(view) {
     const gap = view.dom.ownerDocument.createElement("div");
     gap.className = "paperlive-paragraph-break";
@@ -2032,7 +2079,7 @@ const afterParagraph = Decoration.line({ class: "paperlive-after-paragraph" });
 const afterItem = Decoration.line({ class: "paperlive-after-item" });
 
 // 跨块的空行只提供显示间距，不把表格、列表等边界并入退格范围。
-class BlockSpace extends WidgetType {
+class BlockSpace extends ParagraphGap {
   constructor(kind, depth, lists) {
     super();
     this.depth = depth;
@@ -3055,6 +3102,8 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
       const bodyText = content.slice(item.width);
       if (isBodyLine(bodyText) && !/^(?:\[[^\]]?\](?:\s|$)|\x60{3}|~{3})/.test(bodyText)) {
         quotedItems.set(index + 1, item);
+        // 空条目的缩进已由 hiddenPadding 隔开。已有内容的条目保留原始空格和链接位置。
+        if (!item.empty) decorations.push(quoteInput.range(from + quote[0].length + item.width));
         // 只在同一条目的连续正文间跳过引用符与缩进。退格不能跨过其他条目或段落。
         const previous = quotedItems.get(index);
         if (!item.marker && previous && previous.level === item.level &&
@@ -3132,6 +3181,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
     // 只跨过同层普通引用之间的换行和标记。向左、向右和退格都一步到达相邻正文，
     // 保留额外的空格，不跨进列表、表格、提示块或更深一层引用。
     if (quotedText[index]) {
+      decorations.push(quoteInput.range(from + quotedText[index]));
       const gap = lastSeparator === index - 1 && quotedText[index - 1];
       const previous = gap ? index - 2 : index - 1;
       if (quotedText[previous] && quoteDepth(lines[previous]) === depth &&
@@ -3435,7 +3485,13 @@ function showSelection(index, selection, add, moving) {
         // 打开笔记时默认光标在第一个字符之前，此时应当直接看到目录。
         if (reveal === "contents") return range.from < to && range.to > from;
         if (decoration.spec.block || reveal === "ordinal") return range.from <= to && range.to >= from;
-        if (reveal === "marker") return range.from < to && range.to >= from;
+        // 跨段拖选经过完整的行内公式或标题标记时保持排版，避免折行把选区推离鼠标。
+        // 光标或选区端点进入源码时仍然展开，复制始终读取原始 Markdown。
+        if ((reveal === "math" || reveal === "math-run") && range.from <= from && range.to >= to) return false;
+        if (reveal === "marker") {
+          if (range.from < from && range.to >= to) return false;
+          return range.from < to && range.to >= from;
+        }
         return range.from < to && range.to > from;
       });
     },
@@ -3512,6 +3568,7 @@ module.exports = class QuoteListLivePreview extends Plugin {
         verticalMoves.has(transaction.startState) ? landOnText(transaction, field) : joinFormatBreak(transaction, field)),
       invertedEffects.of(transaction => restoreBreaks(transaction, field)),
       EditorView.atomicRanges.of(view => view.state.field(field, false)?.index.boundaries ?? Decoration.none),
+      EditorView.mouseSelectionStyle.of((view, event) => gapSelection(view, event, field)),
       Prec.highest(EditorView.domEventHandlers({
         keydown(event, view) {
           if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !event.isComposing && !view.composing &&
