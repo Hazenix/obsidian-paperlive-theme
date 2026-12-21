@@ -26,6 +26,7 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 引用的正文中按 Shift+Enter | 直接续写下一行，自动保留原有引用前缀。新行和自动折行都与正文左侧对齐 |
 | 在普通列表中按 Enter 后输入拼音 | 新条目的正文从光标处开始，输入期间圆点和编号保持原位。多位编号向左延伸，正文起点不变 |
 | 普通列表中按 Shift+Enter | 在当前项里换行，正文保持对齐。再按 Enter 添加同级条目，空续行会直接变成新条目 |
+| 在 `- [ ]` 或 `- [x]` 的正文中按 Shift+Enter | 续行与任务正文对齐。续行按 Enter 新建未勾选的同级任务，原任务保留勾选状态 |
 | 在列表续行开头按退格 | 一次合并换行和缩进，保留原有的词间空格 |
 | 在同段两行文字之间用行末双空格强制换行 | 实时阅览中显示浅色 ↓。复制时只包含原文 |
 | 引用的列表中按 Enter | 在同一层继续编号或添加圆点，保留原来的空格或 Tab 缩进。空条目会退一层，最外层退出列表并保留引用 |
@@ -85,6 +86,8 @@ When the backticks are hidden, Chinese punctuation following inline code stays w
 
 With Paperlive, ordinary list markers stay in place during IME composition. The plugin reserves space for extra digits so that the text stays aligned when numbering reaches 10. Within an item, Shift+Enter adds an aligned continuation. Enter on that line adds a sibling. Backspace at its start rejoins the text. A faint arrow marks two trailing spaces that force a line break in the same paragraph.
 
+In a standard bulleted task, Shift+Enter aligns the next line with the task text. Pressing Enter there adds an unchecked task at the same level. The previous task keeps its checkbox state.
+
 In a quoted list, Enter creates a sibling item and Shift+Enter continues the same item. Both preserve tab and space indentation. Press Enter on an empty item to move up one level.
 
 Live Preview numbers ordinary and quoted lists from the first item at each level. Inserting or removing an item updates the displayed numbers. The plugin preserves the digits you wrote on other lines. Click a renumbered item’s number to select its original digits.
@@ -99,7 +102,7 @@ Place `[toc]` on its own line to display a table of contents in both views. Link
 
 Live Preview displays grouped numeric HTTP and HTTPS references as a compact list of numbers. Click a number to edit its Markdown. Cmd-click or Ctrl-click to follow the link.
 
-正文换行只在实时阅览中生效。空引用行和普通列表首行上的 Enter、输入法选字、任务列表、提示块、代码块和普通表格沿用 Obsidian 的按键行为。
+正文换行只在实时阅览中生效。空引用行和普通列表首行上的 Enter、空任务、勾选操作、自定义任务状态、输入法选字、提示块、代码块和普通表格沿用 Obsidian 的原生交互。
 
 普通列表和引用里的有序列表都按每一层的首项顺序编号。插入或删除条目后，实时阅览会更新后续编号，插件保留其他行原有的数字。单击重新编号的数字就能选中原始数字，句点和空格会保留。引用里的代码框和表格结束后，续段保留所在列表的缩进。
 

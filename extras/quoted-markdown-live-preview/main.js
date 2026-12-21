@@ -2196,6 +2196,9 @@ function pairedBlockSpace(lines, index, nextFrom, softReturns, quote, outerLists
     }
     if (outerLists.length && listItem.test(before) && listItem.test(after) &&
         indentColumns(after) < outerLists.at(-1) + 4) return "list";
+    // 与单个空行一致。列表引用结束后接同级或上一级条目时，保留引用框的外边距。
+    if (outerLists.length && !kind && quoteMarker.test(before) && listItem.test(after) &&
+        indentColumns(after) < outerLists.at(-1) + 4) return "list-quote";
     if ((listItem.test(after) || quoteMarker.test(after)) && (isBodyLine(before) || quoteMarker.test(before) ||
         (listItem.test(before) && quoteMarker.test(after)))) return "paragraph";
     if (!kind && !startsBlock(before)) return null;
@@ -2469,6 +2472,7 @@ function hasHardBreak(line, next, depth) {
 
 function nextListMarker(item) {
   if (!item) return "";
+  if (item.task) return item.lead + "[ ] ";
   if (item.ordinal == null) return item.lead;
   return item.lead.replace(/\d+/, digits => String(item.ordinal + 1).padStart(digits.length, "0"));
 }
@@ -2558,7 +2562,7 @@ function handleReturn(event, view, field) {
   const quoted = index.quotedItems.get(line.number);
   const item = quoted ?? index.listRows.get(line.number);
   // 普通条目的回车由宿主续写、退层和重排编号。只接管段内换行及续行上的按键。
-  if (!quoted && item?.marker && !event.shiftKey) return false;
+  if (!quoted && item?.marker && (!event.shiftKey || item.empty)) return false;
   const prefixLength = quoted ? quoteMarker.exec(line.text)[0].length : index.quotedText[line.number - 1];
   const start = line.from + prefixLength + (item?.width ?? 0);
   // 刚被拆开的模型特殊标记可能只剩下半边，竖线不再能通过普通段落的检查。
@@ -2571,7 +2575,8 @@ function handleReturn(event, view, field) {
   if (item) {
     if (event.shiftKey) {
       // 紧跟在 > 后的一个空格由引用语法占用，不计入列表缩进。
-      const padding = line.text.slice(prefixLength, prefixLength + item.width).replace(/[^\t ]/g, " ");
+      const lead = item.task ? item.lead : line.text.slice(prefixLength, prefixLength + item.width);
+      const padding = lead.replace(/[^\t ]/g, " ");
       insert = "\n" + prefix + (prefix.endsWith(">") ? " " : "") + padding;
     } else if (item.empty && item.marker) {
       // 空条目按回车只退一层，保留外面的引用。
@@ -2878,15 +2883,19 @@ function restoreQuoteFormatting(decorations, outer, from, content) {
   }
 }
 
-// 只续写紧邻条目正文的同层文字。独立段落、勾选框和代码仍交给宿主。
+// 只续写紧邻条目正文的同层文字。独立段落、自定义任务状态和代码仍交给宿主。
 // 源码中列表标记的宽度与编辑器中实际绘制的缩进无关。
 function listTextRow(line, marker, level, previous, beforeSoft, afterSoft, number) {
   if (marker) {
     const [lead, label] = marker;
-    const content = line.slice(lead.length);
-    if ((!content && !afterSoft) || !isBodyLine(content) || /^(?:\[[^\]]?\](?:\s|$)|\x60{3}|~{3})/.test(content) ||
+    // 勾选框占据源码中的四个字符，但不计入 Markdown 缩进。补成六个空格会把续文变成代码。
+    const task = label.length === 1 && /^\[[ xX]\] /.test(line.slice(lead.length));
+    const width = lead.length + (task ? 4 : 0);
+    const content = line.slice(width);
+    if ((!content && !task && !afterSoft) || !isBodyLine(content) || /^(?:\[[^\]]?\](?:\s|$)|\x60{3}|~{3})/.test(content) ||
         /[ \t]{5}$/.test(lead) || label.length > 10) return null;
-    const row = { lead, marker: label, level, width: lead.length };
+    const row = { lead, marker: label, level, width, task };
+    if (task && !content) row.empty = true;
     if (number) row.ordinal = number.ordinal;
     return row;
   }
@@ -2897,7 +2906,8 @@ function listTextRow(line, marker, level, previous, beforeSoft, afterSoft, numbe
       indentColumns(line) < indentColumns(previous.lead.replace(/\S/g, " "))) return null;
   // 在词间空格前换行时，光标在新缩进与原有空格之间。把空格也收起会让浏览器
   // 的组合输入从光标后一个字符开始。只隐藏本次实际插入的缩进。
-  const width = beforeSoft ? Math.min(previous.width, indent.length) : indent.length;
+  const padding = previous.task ? previous.lead.length : previous.width;
+  const width = beforeSoft ? Math.min(padding, indent.length) : indent.length;
   return { ...previous, width, marker: null, empty: !content };
 }
 
@@ -3010,10 +3020,18 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
     // 保存每层列表正文的起始列，给引用正文、段间留白和表格共享。
     // 超过父项正文三列的额外缩进是代码，不把里面的表格示例变成控件。
     const indent = indentColumns(line);
-    if (line.trim()) {
+    // 复选框后的文字可以另起一行且不缩进。Markdown 仍将其视作同一段，
+    // 此时提前弹出父项会把下一行缩进的子任务误认成代码。
+    const previousRow = listRows.get(index);
+    const lazyTask = previousRow?.task && (previousRow.marker || !previousRow.empty) && !indent &&
+      line && isBodyLine(line) && !sections.has(index) && !blocks.has(index)
+      ? { ...previousRow, marker: null, width: 0, empty: false } : null;
+    if (line.trim() && !lazyTask) {
       while (outerLists.length && indent < outerLists.at(-1)) outerLists.pop();
     }
     const withinList = indent - (outerLists.at(-1) ?? 0) <= 3;
+    // 子项退层后，原来的缩进可能已超过父项正文四列。行首的 > 在代码内是字面量。
+    if (!withinList && outerLists.length && line.trim() && !lines[index + 1]?.trim()) indentedEdges.add(index);
     const marker = withinList && /^\s*([-+*]|\d+[.)])\s+/.exec(line);
     // 子列表、缩进续文和空行不重置父级编号。回到父级或离开列表时丢弃更深层计数。
     let number;
@@ -3021,7 +3039,10 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
       const label = marker[1];
       if (label.length > 1 && label.length <= 10) number = listNumber(label, numbers[outerLists.length]);
       numbers[outerLists.length] = number;
-      outerLists.push(indent + label.length + 1);
+      // 标记后的 1–4 列空白都参与缩进。空条目和额外缩进代码只计一列。
+      const end = indent + label.length;
+      const column = quoteIndentWidth("", marker[0]);
+      outerLists.push(column > end + 4 || line === marker[0] ? end + 1 : column);
     }
     if (line.trim()) numbers.length = outerLists.length;
     const quote = withinList && quoteMarker.exec(line);
@@ -3083,18 +3104,20 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
     const edge = !inCallout && spaceAtViewportEdge(index, marker, quote, item);
     if (edge) decorations.push(edge.range(from));
     if (!quote && withinList && outerLists.length) {
-      const previous = listRows.get(index);
-      const row = listTextRow(line, marker, outerLists.length, previous, beforeSoft, afterSoft, number);
+      const row = lazyTask ?? listTextRow(line, marker, outerLists.length, previousRow, beforeSoft, afterSoft, number);
       if (row) {
         listRows.set(index + 1, row);
+        const textStart = from + row.width;
+        if (row.task || !row.marker) textStarts[index] = textStart;
         if (!row.marker) {
           // 收起续行缩进，实际列宽交给整行的 padding。退格与方向键只跨一次边界。
-          const textStart = from + row.width;
-          textStarts[index] = textStart;
           decorations.push(Decoration.line({
             class: "paperlive-list-continuation", attributes: { style: "--paperlive-list-depth:" + row.level },
-          }).range(from), hiddenPadding.range(from, textStart));
-          boundaries.push(paragraphBoundary.range(from - 1, textStart));
+          }).range(from));
+          if (row.width) {
+            decorations.push(hiddenPadding.range(from, textStart));
+            boundaries.push(paragraphBoundary.range(from - 1, textStart));
+          }
         }
       }
     }
@@ -3118,7 +3141,7 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
       const paragraph = content.replace(/^ /, "");
       if (isBodyLine(paragraph)) quotedText[index] = quote[0].length;
     }
-    if (!line.trim() || /^(?:[ \t]*>)+[ \t]*$/.test(line)) {
+    if (!line.trim() || (quote && /^(?:[ \t]*>)+[ \t]*$/.test(line))) {
       // 单独的换行已经能由 Markdown 表示。只记住与空行相邻、重开时会混淆的换行符。
       if (beforeSoft) ambiguous.add(from - 1);
       if (afterSoft) ambiguous.add(from + line.length);

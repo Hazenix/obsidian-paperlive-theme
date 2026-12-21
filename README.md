@@ -69,9 +69,9 @@ To restore Link Favicons icons in notes, use the CSS snippet below. 如需恢复
 body { --paperlive-favicon-display: inline-block; }
 ```
 
-In ordinary and quoted lists, Shift+Enter continues the current item and Enter on a continuation adds a sibling. Backspace at the start of a continuation joins the lines. Obsidian still handles Enter on ordinary list markers, task checkboxes, code blocks and native callouts such as `> [!tip]`. Active syntax markers and complex nested blocks can still differ from Typora.
+In ordinary and quoted lists, Shift+Enter continues the current item and Enter on a continuation adds a sibling. Backspace at the start of a continuation joins the lines. In standard bulleted task lists, the new sibling starts unchecked. Obsidian still handles Enter on ordinary list markers, checkbox clicks, code blocks and native callouts such as `> [!tip]`. Active syntax markers and complex nested blocks can still differ from Typora.
 
-普通列表和引用列表都可以按 **Shift+Enter** 在当前项内换行，在续行按 **Enter** 添加同级条目，续行开头按退格可合并两行。普通列表标记所在行的回车、任务列表、代码块和 `> [!tip]` 等提示块保留 Obsidian 的原生交互。当前编辑位置的语法标记和复杂嵌套块仍可能与 Typora 有差异。
+普通列表和引用列表都可以按 **Shift+Enter** 在当前项内换行，在续行按 **Enter** 添加同级条目，续行开头按退格可合并两行。标准无序任务列表的续行按 **Enter** 会生成未勾选的同级任务。普通列表首行的回车、点击复选框、代码块和 `> [!tip]` 等提示块保留 Obsidian 的原生交互。当前编辑位置的语法标记和复杂嵌套块仍可能与 Typora 有差异。
 
 ## Privacy and license / 隐私与许可
 

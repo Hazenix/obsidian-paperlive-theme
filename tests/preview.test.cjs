@@ -145,6 +145,7 @@ if (localNotes?.length) test("existing notes keep a caret stop between separator
   for (const path of localNotes) {
     const state = editor(readFileSync(path, "utf8"));
     const positions = [];
+    let parsed;
     const [decorations] = state.facet(EditorView.decorations);
     let previous = -1;
     decorations.between(0, state.doc.length, (from, to, value) => {
@@ -187,9 +188,17 @@ if (localNotes?.length) test("existing notes keep a caret stop between separator
           const bareTable = after.includes("|") && end.number + 2 <= state.doc.lines &&
             /^[:| \t-]+$/.test(state.doc.line(end.number + 2).text);
           const indented = edges.some(text => /^(?: {4}| {0,3}\t)\s*\S/.test(text) && !item.test(text));
+          // 单看行首空格无法区分深层列表中的引用和代码中的 >。独立解析整个父列表。
+          let listQuote = false;
+          if (indented && /^\s+>/.test(before) && item.test(after)) {
+            parsed ??= markdown.parse(state.doc.toString(), {});
+            listQuote = parsed.some(token => token.type === "blockquote_open" && token.level > 0 &&
+              token.map[1] === line.number - 1);
+          }
           const kind = bareTable || edges.some(text => /^ {0,3}\|.*\|\s*$/.test(text)) ? "table" :
             edges.some(text => /^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(text)) ? "rule" :
             edges.some(text => heading.test(text)) ? "heading" :
+            listQuote ? "list-quote" :
             indented || edges.some(text => /^ {0,3}(?:~{3,}|\x60{3,})/.test(text)) ? "code" :
             edges.every(text => item.test(text)) ? "list" : "paragraph";
           if (kind === "paragraph") assert.ok(edges.some(text => /^\s*>|^ {0,3}(?:!\[|<\/?[a-z])/i.test(text) || item.test(text)));
@@ -1344,6 +1353,55 @@ if (localNotes?.length) test("list soft breaks keep the original word space outs
   t.skip("No space between words in a list found");
 });
 
+if (localNotes?.length) test("task text starts after the checkbox at the parsed list depth", t => {
+  let checked = 0;
+  for (const path of localNotes) {
+    const source = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    if (!/^[ \t]*[-+*] \[[ xX]\] /m.test(source)) continue;
+    const state = editor(source), { listRows, textStarts } = state.field(plugin.previewField).index;
+    let level = 0;
+    for (const token of markdown.parse(source, {})) {
+      if (token.type === "list_item_close") level--;
+      if (token.type !== "list_item_open") continue;
+      level++;
+      const line = state.doc.line(token.map[0] + 1);
+      const prefix = /^[ \t]*[-+*] \[[ xX]\] (?=\p{L})/u.exec(line.text);
+      if (!prefix || line.text.includes("|")) continue;
+      const item = listRows.get(line.number);
+      assert.ok(item?.task);
+      assert.equal(item.level, level);
+      assert.equal(textStarts[line.number - 1], line.from + prefix[0].length);
+      checked++;
+    }
+  }
+  if (!checked) return t.skip("No plain task text found");
+  t.diagnostic(checked + " task items");
+});
+
+if (localNotes?.length) test("an unindented task continuation keeps its sibling and child markers", t => {
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    const found = /^([-+*] )\[[ xX]\] \n\p{L}[\p{L} ]*\n[ \t]+[-+*] \[[ xX]\] .+$/mu.exec(text);
+    if (!found) continue;
+    const view = mountEditor(t, found[0]);
+    const { from, to } = view.state.doc.line(2);
+    view.dispatch({ selection: { anchor: to } });
+    assert.equal(view.state.field(plugin.previewField).index.textStarts[1], from);
+    assert.ok(pressReturn(view, { shiftKey: true }));
+    assert.equal(view.state.doc.line(3).text, "  ");
+    assert.ok(pressReturn(view));
+    assert.equal(view.state.doc.line(3).text, found[1] + "[ ] ");
+    assert.ok(!pressReturn(view));
+    assert.ok(!pressReturn(view, { shiftKey: true }));
+    assert.equal(view.state.field(plugin.previewField).index.listRows.get(4)?.level, 2);
+    const { undo } = require("@codemirror/commands");
+    assert.ok(undo(view) && undo(view));
+    assert.ok(view.state.doc.toString() === found[0]);
+    return;
+  }
+  t.skip("No unindented task continuation with a child found");
+});
+
 if (localNotes?.length) test("ordinary list soft breaks align, rejoin and continue without changing other items", async t => {
   const { cursorCharBackward, cursorCharForward, deleteCharBackward, undo, redo } = require("@codemirror/commands");
   const samples = new Map();
@@ -1359,31 +1417,44 @@ if (localNotes?.length) test("ordinary list soft breaks align, rejoin and contin
       if (!match || n - parents[0] > 24 || lines[n].includes("|")) continue;
       const [lead, indent, marker] = match;
       const body = lines[n].slice(lead.length);
-      const kind = !body ? "empty" : /^\[.\] /.test(body) ? "task" : indent.includes("\t") ? "tab" :
+      const task = marker.length === 1 && /^\[([ xX])\] (?=\p{L})/u.exec(body);
+      if (!task && /^\[[ xX]\] \S/.test(body)) continue;
+      const kind = task ? (indent ? "nested " : "") + (task[1] === " " ? "open" : "checked") + " task" :
+        !body ? "empty" : /^\[.\] /.test(body) ? "other task" : indent.includes("\t") ? "tab" :
         parents.length > 1 ? "nested" : marker === "9." ? "9 to 10" : marker.length > 1 ? "number" : "bullet";
       if (samples.has(kind)) continue;
       const before = lines.slice(parents[0], n + 1).join("\n");
       const after = n + 1 < lines.length ? "\n" + lines[n + 1] : "";
-      samples.set(kind, { before, after, lead, body, level: parents.length });
+      samples.set(kind, { before, after, lead, body, task, level: parents.length });
     }
   }
   if (!samples.size) return t.skip("No list items found");
-  for (const [kind, { before, after, lead, body, level }] of samples) await t.test(kind, t => {
+  for (const [kind, { before, after, lead, body, task, level }] of samples) await t.test(kind, t => {
     const view = mountEditor(t, before + after);
     view.dispatch({ selection: { anchor: before.length } });
     const soft = () => pressReturn(view, { shiftKey: true });
     const same = inserted => assert.ok(view.state.doc.toString() === before + inserted + after);
     assert.ok(!pressReturn(view));
     assert.ok(!pressReturn(view, { shiftKey: true, isComposing: true }));
-    if (kind === "task" || kind === "empty") {
+    if (kind === "other task" || kind === "empty") {
       assert.ok(!soft());
       return same("");
     }
     const padding = "\n" + lead.replace(/\S/g, " ");
-    const sibling = "\n" + lead.replace(/\d+/, digits => String(Number(digits) + 1));
+    const sibling = "\n" + lead.replace(/\d+/, digits => String(Number(digits) + 1)) + (task ? "[ ] " : "");
+    if (task) {
+      const start = before.length - body.length + task[0].length;
+      view.dispatch({ selection: { anchor: start - 1 } });
+      assert.ok(!soft());
+      same("");
+      view.dispatch({ selection: { anchor: before.length } });
+    }
     assert.ok(soft());
     same(padding);
-    const row = view.contentDOM.querySelector(".paperlive-list-continuation");
+    // 真实父项可能已经有续行。只检查这次换行创建的那一行。
+    const row = Array.from(view.contentDOM.querySelectorAll(".paperlive-list-continuation"))
+      .find(element => view.posAtDOM(element) === before.length + 1);
+    assert.ok(row);
     assert.equal(row.style.getPropertyValue("--paperlive-list-depth"), String(level));
     assert.ok(cursorCharBackward(view));
     assert.equal(view.state.selection.main.head, before.length);
@@ -1403,7 +1474,7 @@ if (localNotes?.length) test("ordinary list soft breaks align, rejoin and contin
     assert.ok(redo(view));
     same(sibling);
     assert.ok(undo(view));
-    const insert = body.match(/\p{L}/u)[0];
+    const insert = body.slice(task ? task[0].length : 0).match(/\p{L}/u)[0];
     const at = view.state.selection.main.head;
     view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length } });
     assert.ok(pressReturn(view));
