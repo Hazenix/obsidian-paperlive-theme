@@ -580,6 +580,99 @@ if (localNotes?.length) test("blank lines after headings and beside lists, quote
   });
 });
 
+if (localNotes?.length) test("typing or pressing Shift+Enter on a final empty line keeps the preceding visible row", async t => {
+  const { cursorCharBackward, deleteCharBackward, undo, redo } = require("@codemirror/commands");
+  const samples = new Map();
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    const tail = /(?:^|\n)((?:\p{L}[^\n|]*|[-*+] [^\n]*)?\n{3,})$/u.exec(text)?.[1];
+    if (!tail) continue;
+    const kind = tail.startsWith("\n") ? "empty" : /^\p{L}/u.test(tail) ? "paragraph" : "list";
+    if (samples.has(kind)) continue;
+    const state = editor(tail), index = state.field(plugin.previewField).index;
+    if (index.body.at(-1) && !index.spacing.has(state.doc.lines - 1)) samples.set(kind, tail);
+  }
+  if (!samples.size) return t.skip("No adjacent writable blank lines at the end of an existing note");
+  for (const [kind, text] of samples) await t.test(kind, async t => {
+    const storage = new Map();
+    async function open(doc) {
+      const instance = new pluginModule.exports();
+      instance.app = {
+        loadLocalStorage: key => structuredClone(storage.get(key)),
+        saveLocalStorage: (key, value) => storage.set(key, structuredClone(value)),
+      };
+      await instance.onload();
+      return mountEditor(t, doc, true, instance.extension, fileInfo);
+    }
+    const view = await open(text), anchor = text.length;
+    const rows = editor => editor.contentDOM.querySelectorAll(".cm-line").length;
+    const initial = rows(view);
+    // 先在没有任何手动换行记录的原文上直接输入，不能依赖后续按键留下的缓存。
+    const fresh = editor(text);
+    const typed = fresh.update({ changes: { from: anchor, insert: "z" }, userEvent: "input.type" }).state;
+    assert.deepEqual([...typed.field(plugin.previewField).index.spacing], [...fresh.field(plugin.previewField).index.spacing]);
+    view.dispatch({ selection: { anchor } });
+    assert.ok(pressReturn(view, { shiftKey: true }));
+    assert.equal(rows(view), initial + 1);
+    assert.ok(undo(view));
+    assert.equal(rows(view), initial);
+    assert.ok(redo(view));
+    assert.equal(rows(view), initial + 1);
+    assert.ok(deleteCharBackward(view) && view.state.doc.toString() === text);
+    assert.equal(rows(view), initial);
+    for (const insert of ["z", "za", "zai", "在"]) {
+      view.dispatch({ changes: { from: anchor, to: view.state.doc.length, insert },
+        selection: { anchor: anchor + insert.length }, userEvent: "input.type.compose" });
+      assert.equal(rows(view), initial);
+    }
+    const written = view.state.doc.toString();
+    assert.ok(written === text + "在");
+    view.destroy();
+    const reopened = await open(written);
+    assert.equal(rows(reopened), initial);
+    reopened.dispatch({ selection: { anchor: written.length } });
+    assert.ok(deleteCharBackward(reopened) && reopened.state.doc.toString() === text);
+    assert.equal(rows(reopened), initial);
+    assert.ok(cursorCharBackward(reopened));
+    assert.equal(reopened.state.selection.main.head, anchor - 1);
+  });
+});
+
+if (localNotes?.length) test("spacing at a scrolled viewport edge survives typing later in the document", t => {
+  const cases = new Map([
+    ["list", [/^[-*+] \S[^\n]*\n[-*+] \S[^\n]*$/m, "item"]],
+    ["quoted list", [/^> [-*+] \p{L}[^\n]*\n> [-*+] \p{L}[^\n]*$/mu, "item"]],
+    ["quoted numbers", [/^> 1\. \p{L}[^\n]*\n> 2\. \p{L}[^\n]*$/mu, "item"]],
+    ["quoted heading", [/^> #{1,6} \S[^\n]*\n> \p{L}[^\n]*$/mu, "heading"]],
+    ["text to list", [/^\p{L}[^\n|]*\n[-*+] \S[^\n]*$/mu, "paragraph"]],
+    ["new list", [/^[-*+] \S[^\n]*\n1\. \p{L}[^\n]*$/mu, "paragraph"]],
+    ["heading", [/^#{1,6} \S[^\n]*\n\p{L}[^\n|]*$/mu, "heading"]],
+  ]);
+  let checked = 0;
+  for (const path of localNotes) {
+    const text = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+    for (const [kind, [pattern, spacing]] of cases) {
+      const match = pattern.exec(text);
+      if (!match) continue;
+      const state = editor(match[0]);
+      const check = current => {
+        const classes = [], start = current.doc.line(2).from;
+        current.field(plugin.previewField).index.decorations.between(0, current.doc.length, (from, to, value) => {
+          if (value.spec.class?.startsWith("paperlive-after-")) classes.push([from, value.spec.class]);
+        });
+        assert.deepEqual(classes, [[start, "paperlive-after-" + spacing]], kind);
+      };
+      check(state);
+      check(state.update({ changes: { from: state.doc.length, insert: "z" }, userEvent: "input.type" }).state);
+      cases.delete(kind);
+      checked++;
+    }
+    if (!cases.size) break;
+  }
+  if (!checked) return t.skip("No consecutive blocks found");
+  t.diagnostic(checked + " block transitions");
+});
+
 if (localNotes?.length) test("existing pairs of empty lines between paragraphs form one editable boundary", async t => {
   const { cursorCharBackward, cursorCharForward, deleteCharBackward, undo, redo } = require("@codemirror/commands");
   const samples = new Map();

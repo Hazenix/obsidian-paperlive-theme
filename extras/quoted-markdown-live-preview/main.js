@@ -2025,6 +2025,12 @@ class ParagraphGap extends WidgetType {
 }
 const paragraphGap = Decoration.replace({ block: true, widget: new ParagraphGap(), paragraphGap: true });
 
+// 长文滚动时，CodeMirror 会用 .cm-gap 代替视口上方的行。记住依赖前一行的间距，
+// 避免第一次输入触发重绘时，后面整屏文字一起跳动。
+const afterHeading = Decoration.line({ class: "paperlive-after-heading" });
+const afterParagraph = Decoration.line({ class: "paperlive-after-paragraph" });
+const afterItem = Decoration.line({ class: "paperlive-after-item" });
+
 // 跨块的空行只提供显示间距，不把表格、列表等边界并入退格范围。
 class BlockSpace extends WidgetType {
   constructor(kind, depth, lists) {
@@ -2233,7 +2239,19 @@ function mapBreakPositions(previous, changes) {
 
 // 连按两次 Shift+Enter 与按一次 Enter 的文件内容相同，不向笔记写隐藏字符。
 function mapSoftReturns(previous, transaction) {
-  const breaks = mapBreakPositions(previous, transaction.changes);
+  const { changes, startState } = transaction;
+  const breaks = mapBreakPositions(previous?.softReturns, changes);
+  // 相邻空行如果都能落笔，输入第一个字或按 Shift+Enter 后也要保留原来的换行。
+  // 否则扫描新内容时会把上一行当成多余的段间距，文字和光标一起上跳一行。
+  if (previous) changes.iterChangedRanges((from, to, newFrom, newTo) => {
+    if (from !== to || newFrom === newTo) return;
+    const line = startState.doc.lineAt(from);
+    if (line.length || !previous.body[line.number - 1] || previous.spacing.has(line.number)) return;
+    for (const neighbor of [line.number - 1, line.number + 1]) {
+      if (!previous.body[neighbor - 1] || previous.spacing.has(neighbor) || startState.doc.line(neighbor).length) continue;
+      breaks.add(neighbor < line.number ? newFrom - 1 : newTo);
+    }
+  });
   for (const effect of transaction.effects) {
     if (effect.is(softReturn) && effect.value < transaction.newDoc.length &&
         transaction.newDoc.lineAt(effect.value).to === effect.value) breaks.add(effect.value);
@@ -2900,6 +2918,28 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
   const listColumns = [];
   const outerLists = [];
   const numbers = [];
+  // 和主题的相邻行选择器一致。只在前一行实际离开 DOM 时使用这些标记。
+  function spaceAtViewportEdge(index, marker, quote, item) {
+    const before = lines[index - 1];
+    if (!before?.trim() || !lines[index].trim()) return null;
+    if (headingStart.test(before) || headingStart.test(lines[index])) return afterHeading;
+    if (quote) {
+      if (!quoteMarker.test(before)) return afterParagraph;
+      if (quotedHeadingPattern.test(before.replace(quoteMarker, ""))) return afterHeading;
+      return item?.marker && quotedItems.has(index) ? afterItem : null;
+    }
+    if (!marker) return null;
+    const previous = listRows.get(index);
+    const label = previous?.marker ?? listItem.exec(before)?.[0].trim();
+    if (!label && !previous) return outerLists.length === 1 ? afterParagraph : null;
+    // 顶层列表切换有序和无序标记时另起一段。子项与续行保持条目间距。
+    const topLevel = previous ? previous.level === 1 : indentColumns(before) === 0;
+    if (label && topLevel && outerLists.length === 1 && (label.length === 1) !== (marker[1].length === 1)) {
+      return afterParagraph;
+    }
+    return afterItem;
+  }
+
   // Obsidian 会把缩进四列以上的列表表格显示为源码。仅接管属于列表正文的表格，
   // 不接管顶层表格、独立缩进代码或列表正文中再多缩进四列的代码示例。
   function listTableAt(index) {
@@ -2993,6 +3033,8 @@ function indexDocument(doc, plugin, notePath, softReturns, previousPairs) {
       continue;
     }
     body[index] = Number(isBodyLine(line, !outerLists.length));
+    const edge = !inCallout && spaceAtViewportEdge(index, marker, quote, item);
+    if (edge) decorations.push(edge.range(from));
     if (!quote && withinList && outerLists.length) {
       const previous = listRows.get(index);
       const row = listTextRow(line, marker, outerLists.length, previous, beforeSoft, afterSoft, number);
@@ -3445,7 +3487,7 @@ module.exports = class QuoteListLivePreview extends Plugin {
           state.selection.ranges.length === 1 && state.selection.main.empty && state.selection.main.head === anchor;
         if (transaction.docChanged || transaction.reconfigured ||
             Boolean(value) !== Boolean(state.field(editorLivePreviewField, false))) {
-          const next = build(state, focused, mapSoftReturns(value?.index.softReturns, transaction),
+          const next = build(state, focused, mapSoftReturns(value?.index, transaction),
             mapBreakPositions(value?.index.paragraphPairs, transaction.changes));
           keepSplitBoundary(transaction, value?.index, next?.index);
           keepFormatSplits(transaction, value?.index, next?.index);

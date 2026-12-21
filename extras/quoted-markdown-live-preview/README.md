@@ -16,6 +16,7 @@ This optional plugin complements [Paperlive](../../README.md). Copy `main.js`, `
 | 两行正文之间没有空行，在上一行末尾按 Enter | 光标停在新建的空段。再按 ↓ 到原来的下一行，按退格只撤掉新分段 |
 | 在正文的空格前按 Enter | 保留空格，即使下一段从数字或括号开始，也能按一次退格合并。若后半句变成列表，刚插入的分段也能一次退回 |
 | 正文中按 Shift+Enter | 在段内换行，写入一个换行符，保持正常行高 |
+| 在连续空行里输入或换行 | 保留相邻可编辑的空行。输入首字母时文字留在原行，Shift+Enter 向下移动一行 |
 | 在同一行的粗体、斜体、下划线、高亮、删除线或行内代码中间按 Enter 或 Shift+Enter | 两侧分别保留格式。连续换行时，起始标记跟随后面的文字，空行里不留下单独的星号或反引号 |
 | 在新段开头按退格 | 一次合并刚拆开的文字和自动补上的标记。改动分隔处的标记或重开笔记后，按普通 Markdown 编辑 |
 | 打开两段正文之间有两个空行的笔记 | 显示一份段间距，方向键一次跨过。按退格合并段落时会删除整个分隔。主动用 Shift+Enter 插入的换行仍可停留 |
@@ -101,7 +102,7 @@ Live Preview displays grouped numeric HTTP and HTTPS references as a compact lis
 
 列表里的续段与列表项使用相同的段间距。列表内的引用框上下各留 1rem，框内段落之间留 0.5rem。配合新版主题使用时，每一级的列表正文、续段和引用框都按 30px 缩进。
 
-Two consecutive Shift+Enter presses keep the middle line editable, including after undo and redo. To keep these breaks when you reopen a note, the plugin remembers ambiguous line breaks in Obsidian's vault-local storage. Only numeric offsets and fingerprints of the path and content are cached. No markers are added to Markdown.
+Typing on the last blank line keeps the preceding editable row in place. Shift+Enter moves down one line. Two consecutive Shift+Enter presses keep the middle line editable, including after undo and redo. To keep these breaks when you reopen a note, the plugin remembers ambiguous line breaks in Obsidian's vault-local storage. Only numeric offsets and fingerprints of the path and content are cached. No markers are added to Markdown.
 
 One or two blank lines between a heading and ordinary text form one heading gap. The same rule applies where a list or blockquote meets a paragraph. Explicit soft breaks keep their own caret stops. A horizontal rule keeps its editable line, with its height accounted for in the surrounding space.
 
