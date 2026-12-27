@@ -104,25 +104,39 @@ body:not(.is-mobile) .workspace-split.mod-vertical > * > .workspace-leaf-resize-
   background: transparent;
 }
 
-/* 只跟随当前笔记的滚动，保留标题栏高度和右侧操作，避免正文跳动。 */
-@supports (timeline-scope: --paperlive-note) and (animation-range: 0px 32px) {
+/* 标题栏在滚动区外，向下滚动时才启用同一分栏内的时间线。 */
+@supports (container-type: scroll-state) and (timeline-scope: --paperlive-down) {
   body:not(.is-mobile) .workspace-split.mod-root .workspace-leaf-content[data-type="markdown"] {
-    timeline-scope: --paperlive-note;
+    timeline-scope: --paperlive-down;
+    animation: paperlive-hide-header linear both;
+    animation-timeline: --paperlive-down;
+
+    > .view-content {
+      flex-grow: 1;
+    }
 
     > .view-content > .markdown-source-view.mod-cm6 > .cm-editor > .cm-scroller,
     > .view-content > .markdown-reading-view > .markdown-preview-view {
-      scroll-timeline: --paperlive-note;
+      container-type: scroll-state;
+
+      @container scroll-state(scrolled: bottom) and scroll-state(scrollable: top) {
+        > :is(.cm-sizer, .markdown-preview-sizer) {
+          view-timeline: --paperlive-down;
+        }
+      }
     }
 
-    > .view-header:not(:hover, :focus-within) :is(.view-header-nav-buttons, .view-header-title-container) {
-      animation: paperlive-fade-nav linear both;
-      animation-timeline: --paperlive-note;
-      animation-range: 0px 32px;
+    > .view-header:not(:focus-within) {
+      margin-top: var(--paperlive-header-offset, 0px);
+
+      @media (prefers-reduced-motion: no-preference) {
+        transition: margin-top 140ms ease-out;
+      }
     }
   }
 
-  @keyframes paperlive-fade-nav {
-    to { opacity: 0; }
+  @keyframes paperlive-hide-header {
+    from, to { --paperlive-header-offset: calc(-1 * var(--header-height)); }
   }
 }
 
