@@ -84,7 +84,7 @@ body:not(.is-mobile) .workspace-split.mod-vertical > * > .workspace-leaf-resize-
   border-color: var(--divider-color);
 }
 
-/* 顶部路径始终可见；文件名在展示和就地编辑时保持相同的强调层级。 */
+/* 文件名在展示和就地编辑时保持相同的强调层级。 */
 .workspace-split.mod-root .view-header-title-container {
   font-size: 14px;
   opacity: 1;
@@ -102,6 +102,28 @@ body:not(.is-mobile) .workspace-split.mod-vertical > * > .workspace-leaf-resize-
 
 .workspace-split.mod-root input.view-header-title {
   background: transparent;
+}
+
+/* 只跟随当前笔记的滚动，保留标题栏高度和右侧操作，避免正文跳动。 */
+@supports (timeline-scope: --paperlive-note) and (animation-range: 0px 32px) {
+  body:not(.is-mobile) .workspace-split.mod-root .workspace-leaf-content[data-type="markdown"] {
+    timeline-scope: --paperlive-note;
+
+    > .view-content > .markdown-source-view.mod-cm6 > .cm-editor > .cm-scroller,
+    > .view-content > .markdown-reading-view > .markdown-preview-view {
+      scroll-timeline: --paperlive-note;
+    }
+
+    > .view-header:not(:hover, :focus-within) :is(.view-header-nav-buttons, .view-header-title-container) {
+      animation: paperlive-fade-nav linear both;
+      animation-timeline: --paperlive-note;
+      animation-range: 0px 32px;
+    }
+  }
+
+  @keyframes paperlive-fade-nav {
+    to { opacity: 0; }
+  }
 }
 
 /* 左侧文件树沿用 Border 的独立纸面；只作用于侧栏，不改变笔记内容。 */

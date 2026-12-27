@@ -12,7 +12,7 @@ Paperlive 是一款参考 Typora 排版的 Obsidian 主题，提供简洁、专�
 - Aligns heading sizes, paragraph spacing and blockquotes across views. Tables fill the text column with alternating row colors.
 - Adds subtle separators between side-by-side notes while keeping pane resizing available.
 - Shows clear hierarchy guides, comfortable spacing, and a soft selection background in the file tree.
-- Keeps the file path visible and makes the current filename easier to read and edit.
+- On desktop, the file path and navigation arrows fade out as you scroll down. Scroll back to the top, hover over the header or focus it with the keyboard to bring them back.
 - Uses pure yellow `#ffff00` for `==highlight==`.
 - Supports light and dark modes and preserves native callouts such as `> [!tip]`.
 - Hides the `>` marker on inactive blockquote lines in Live Preview; click the line to edit it.
@@ -23,7 +23,7 @@ Paperlive 是一款参考 Typora 排版的 Obsidian 主题，提供简洁、专�
 - 统一两种视图的标题、段落与引用排版。表格占满正文宽度，从第二行数据开始隔行着色。
 - 并排笔记之间保留一条细分隔线，拖拽调整宽度的区域仍可用。
 - 文件树使用清晰的层级引导线、舒展的行距和柔和的选中背景。
-- 顶部文件路径保持可见，当前文件名在展示与就地编辑时更醒目。
+- 桌面端向下滚动笔记时，文件路径和前进、后退箭头淡出。回到顶部、将鼠标移到标题栏或用键盘聚焦标题栏时重新显示。
 - `==高亮==` 使用纯黄色 `#ffff00` 背景。
 - 浅色和深色模式；`tip` 等原生 callout 保持独立样式。
 - 实时预览中隐藏引用行的 `>`，仍可点击该行编辑。
