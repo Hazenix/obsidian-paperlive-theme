@@ -230,40 +230,40 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
 }
 
 /* 与 Typora 同宽的正文栏。保留 Obsidian 的可读行宽开关和用户字号。 */
-/* Chromium 在 macOS 上为 16px 的苹方汉字分配约 16.32px。
-   只校正本机苹方的中文字符，避免收紧英文、代码或其他系统的字体。 */
+/* macOS 更新字体时，两份同名苹方可能使用不同的字形编号。中文和全角符号
+   优先使用系统自带的冬青黑体，西文继续沿用界面和正文各自的字体。 */
 @font-face {
-  font-family: "Paperlive PingFang";
-  src: local("PingFangSC-Regular");
+  font-family: "Paperlive CJK";
+  src: local("HiraginoSansGB-W3");
   font-weight: 400;
-  unicode-range: U+3000-303F, U+3400-9FFF, U+F900-FAFF, U+FF01-FF60;
+  unicode-range: U+3000-303F, U+3400-9FFF, U+F900-FAFF, U+FE30-FE6F, U+FF01-FF60;
   size-adjust: 98.04%;
 }
 
 @font-face {
-  font-family: "Paperlive PingFang";
-  src: local("PingFangSC-Semibold");
+  font-family: "Paperlive CJK";
+  src: local("HiraginoSansGB-W6");
   font-weight: 700;
-  unicode-range: U+3000-303F, U+3400-9FFF, U+F900-FAFF, U+FF01-FF60;
+  unicode-range: U+3000-303F, U+3400-9FFF, U+F900-FAFF, U+FE30-FE6F, U+FF01-FF60;
   /* 粗体在 16px 附近的字宽取整不同，临界宽度的中文表头会少折一行。 */
   size-adjust: 98.07%;
 }
 
-/* 大字号苹方需要单独校准字宽。按标题级别调整中文字体，
+/* 大字号中文需要单独校准字宽。按标题级别调整中文字体，
    避免用全局字距连带拉宽标题中的英文和数字。 */
 @font-face {
-  font-family: "Paperlive PingFang Display";
-  src: local("PingFangSC-Semibold");
+  font-family: "Paperlive CJK Display";
+  src: local("HiraginoSansGB-W6");
   font-weight: 700;
-  unicode-range: U+3000-303F, U+3400-9FFF, U+F900-FAFF, U+FF01-FF60;
+  unicode-range: U+3000-303F, U+3400-9FFF, U+F900-FAFF, U+FE30-FE6F, U+FF01-FF60;
   size-adjust: 99.2%;
 }
 
 @font-face {
-  font-family: "Paperlive PingFang Heading";
-  src: local("PingFangSC-Semibold");
+  font-family: "Paperlive CJK Heading";
+  src: local("HiraginoSansGB-W6");
   font-weight: 700;
-  unicode-range: U+3000-303F, U+3400-9FFF, U+F900-FAFF, U+FF01-FF60;
+  unicode-range: U+3000-303F, U+3400-9FFF, U+F900-FAFF, U+FE30-FE6F, U+FF01-FF60;
   size-adjust: 98.71%;
 }
 
@@ -290,9 +290,13 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
   size-adjust: 106.25%;
 }
 
-/* Chromium 按屏幕比例取整。16px 正文的苹方在 1x 下每字少约 0.0058px，
-   粗体则多出相近的宽度。中英文之间的空格也会继承字距，需抵消多出的宽度。 */
 .mod-macos {
+  /* 路径和侧栏使用界面字体，单独设置正文无法覆盖这些位置。 */
+  --font-interface-theme: "Paperlive CJK";
+  --font-text-theme: "Paperlive CJK";
+  --font-monospace-theme: "Paperlive CJK";
+
+  /* 补偿 Chromium 在不同屏幕倍率下对字宽的取整。 */
   --paperlive-body-tracking: 0.0058px;
   --paperlive-bold-tracking: -0.0058px;
   --paperlive-word-spacing: -0.011px;
@@ -320,7 +324,7 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
   word-spacing: var(--paperlive-word-spacing);
 }
 
-/* 正文的字距补偿不适用于苹方粗体或等宽代码。临界宽度下，即使只多出
+/* 正文的字距补偿不适用于中文粗体或等宽代码。临界宽度下，即使只多出
    不足一个像素，段尾也可能另起一行。标题、代码块和表格保留各自的设置。 */
 .mod-macos .markdown-preview-view.markdown-rendered :is(p, li) :is(b, strong):not(.callout *, table *, :is(h1, h2, h3, h4, h5, h6) *),
 .mod-macos .markdown-source-view.mod-cm6.is-live-preview .cm-line:not(.HyperMD-codeblock, .HyperMD-header, .typora-quote-heading, .HyperMD-table-row) .cm-strong {
@@ -336,7 +340,7 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
 }
 
 .workspace-leaf-content[data-type="markdown"] :is(.markdown-preview-view, .markdown-source-view) {
-  --font-text: "Paperlive Arrows", "Paperlive Emoji", "Paperlive Open Sans", "Helvetica Neue", "Paperlive PingFang", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-text: "Paperlive Arrows", "Paperlive Emoji", "Paperlive Open Sans", "Helvetica Neue", "Paperlive CJK", "Microsoft YaHei", sans-serif;
   --text-normal: var(--paperlive-ink);
   --link-color: var(--paperlive-link);
   --link-external-color: var(--paperlive-link);
@@ -383,7 +387,7 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
   --table-row-alt-background-hover: transparent;
   --table-column-alt-background: transparent;
   --code-background: var(--paperlive-code);
-  --font-monospace: "Lucida Console", Consolas, "Courier", "Paperlive PingFang", monospace;
+  --font-monospace: "Lucida Console", Consolas, "Courier", "Paperlive CJK", monospace;
   --code-normal: var(--paperlive-ink);
   --code-size: 0.9em;
   --code-radius: 3px;
@@ -395,8 +399,8 @@ body:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-container {
 }
 
 .mod-macos .workspace-leaf-content[data-type="markdown"] :is(.markdown-preview-view, .markdown-source-view.is-live-preview) {
-  --h1-font: "Paperlive PingFang Display", var(--font-text);
-  --h2-font: "Paperlive PingFang Heading", var(--font-text);
+  --h1-font: "Paperlive CJK Display", var(--font-text);
+  --h2-font: "Paperlive CJK Heading", var(--font-text);
   --h3-font: var(--h2-font);
   --h5-letter-spacing: -0.005px;
   --h6-letter-spacing: -0.005px;
